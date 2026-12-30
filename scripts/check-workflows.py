@@ -111,4 +111,15 @@ for required in (
     if required not in release_text:
         fail(f"release.yml missing required release feature: {required}")
 
+# Release workflow blocker checks
+if "pattern: ptm-cli-*" not in release_text:
+    fail("release.yml download-artifact pattern must be ptm-cli-*")
+if "pattern: ptm-cli-*-'" in release_text or 'pattern: ptm-cli-*-' in release_text:
+    fail("release.yml download-artifact pattern must not end in a hyphen")
+
+strict_tag_fragment = r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$"
+for name, text in (("release.yml", release_text), ("release-notes.sh", (SCRIPTS / "release-notes.sh").read_text(encoding="utf-8"))):
+    if strict_tag_fragment not in text:
+        fail(f"{name} missing strict SemVer release-tag regex")
+
 print("workflow syntax checks passed")
