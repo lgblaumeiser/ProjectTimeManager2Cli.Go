@@ -358,7 +358,7 @@ func (c *Client) Backup(ctx context.Context) ([]byte, error) {
 	if int64(len(payload)) > MaxBackupBytes {
 		return nil, fmt.Errorf("backup ZIP exceeds configured limit")
 	}
-	if err := validateBackupZIP(payload, MaxBackupBytes); err != nil {
+	if err := ValidateBackupZIP(payload); err != nil {
 		return nil, err
 	}
 	return payload, nil
@@ -432,6 +432,11 @@ func encodeJSON(value interface{}) ([]byte, error) {
 		return nil, fmt.Errorf("JSON request exceeds configured limit")
 	}
 	return payload, nil
+}
+
+// ValidateBackupZIP validates a downloaded backup ZIP locally before it is written.
+func ValidateBackupZIP(payload []byte) error {
+	return validateBackupZIP(payload, MaxBackupBytes)
 }
 
 // ValidateRestoreArchive validates a restore ZIP locally before it is uploaded.

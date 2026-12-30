@@ -700,3 +700,13 @@ func TestBackupJSONFullRestoreValidation(t *testing.T) {
 		t.Fatalf("booking without optional endtime/comment rejected: %v", err)
 	}
 }
+
+func TestValidateBackupZIPExport(t *testing.T) {
+	valid := makeBackupZIP(t, map[string]string{"backup.json": `{"version":1,"activities":[],"bookings":[]}`})
+	if err := ValidateBackupZIP(valid); err != nil {
+		t.Fatalf("valid backup rejected: %v", err)
+	}
+	if err := ValidateBackupZIP([]byte("not a zip")); err == nil {
+		t.Fatal("invalid backup accepted")
+	}
+}

@@ -157,3 +157,24 @@ func TestLicensesUsesInjectedAPIClient(t *testing.T) {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 }
+
+func TestBackupRejectsInvalidPayloadBeforeWritingOutput(t *testing.T) {
+	saveInfrastructureCredentials(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/zip")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("not a zip"))
+	}))
+	defer server.Close()
+	t.Setenv("PTM_API_URL", server.URL)
+
+	output := filepath.Join(t.TempDir(), "backup.zip")
+	var stdout, stderr bytes.Buffer
+	code := NewApp("test").Run([]string{"backup", "-o", output}, &stdout, &stderr)
+	if code != ExitOperational {
+		t.Fatalf("code=%d stderr=%q", code, stderr.String())
+	}
+	if _, err := os.Stat(output); !os.IsNotExist(err) {
+		t.Fatalf("invalid backup output exists at %s", output)
+	}
+}

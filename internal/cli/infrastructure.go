@@ -61,6 +61,10 @@ func runBackupCommand(args []string, format string, stdout, stderr io.Writer, cl
 	if err != nil {
 		return writeAPIError(stderr, err)
 	}
+	if err := api.ValidateBackupZIP(payload); err != nil {
+		fmt.Fprintf(stderr, "error: invalid backup payload: %v\n", err)
+		return ExitOperational
+	}
 	if err := os.WriteFile(outputPath, payload, 0600); err != nil {
 		fmt.Fprintln(stderr, "error: unable to write backup output")
 		return ExitOperational

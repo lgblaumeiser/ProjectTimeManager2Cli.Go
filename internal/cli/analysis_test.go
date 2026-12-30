@@ -73,3 +73,21 @@ func TestAnalysisRelativePeriodAndAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestAnalysisAbsolutePeriod(t *testing.T) {
+	saveAnalysisCredentials(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("startdate") != "2026-12-01" || r.URL.Query().Get("enddate") != "2026-12-31" {
+			t.Errorf("period = [%s,%s), want [2026-12-01,2026-12-31)", r.URL.Query().Get("startdate"), r.URL.Query().Get("enddate"))
+		}
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer server.Close()
+	t.Setenv("PTM_API_URL", server.URL)
+
+	var stdout, stderr bytes.Buffer
+	code := NewApp("test").Run([]string{"ha", "--period-start", "2026-12-01", "--period-end", "2026-12-31", "--format=json"}, &stdout, &stderr)
+	if code != ExitSuccess {
+		t.Fatalf("code=%d stderr=%q", code, stderr.String())
+	}
+}

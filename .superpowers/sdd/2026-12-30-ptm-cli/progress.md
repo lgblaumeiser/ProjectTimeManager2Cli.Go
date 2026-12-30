@@ -30,7 +30,7 @@
 - [x] Task 4: OIDC authorization code with PKCE
 - [x] Task 5: HTTP API client and typed response handling
 - [x] Task 6: Activities, bookings and legacy command handlers
-- [ ] Task 7: Analysis, backup, restore and licenses commands
+- [x] Task 7: Analysis, backup, restore and licenses commands
 - [ ] Task 8: Docker and complete local backend lifecycle
 - [ ] Task 9: Documentation and manual acceptance
 - [ ] Task 10: GitHub Actions push and release workflows
