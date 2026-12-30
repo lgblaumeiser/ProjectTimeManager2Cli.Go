@@ -308,26 +308,32 @@ func resolveBookingListPeriod(args []string, now time.Time) (string, string, err
 		return r.Start.Format("2006-01-02"), r.End.Format("2006-01-02"), nil
 	}
 	if s, ok := seen["period-start"]; ok {
-		e, oke := seen["period-end"]
-		if !oke {
-			return "", "", fmt.Errorf("--period-end is required")
+		if e, oke := seen["period-end"]; oke {
+			r, err := timeperiod.ResolvePeriod(s, e, now)
+			if err != nil {
+				return "", "", err
+			}
+			return r.Start.Format("2006-01-02"), r.End.Format("2006-01-02"), nil
 		}
-		r, err := timeperiod.ResolvePeriod(s, e, now)
+		d, err := timeperiod.ResolveDay(s, now)
 		if err != nil {
 			return "", "", err
 		}
-		return r.Start.Format("2006-01-02"), r.End.Format("2006-01-02"), nil
+		return d.Format("2006-01-02"), "", nil
 	}
 	if s, ok := seen["s"]; ok {
-		e, oke := seen["e"]
-		if !oke {
-			return "", "", fmt.Errorf("--period-end is required")
+		if e, oke := seen["e"]; oke {
+			r, err := timeperiod.ResolvePeriod(s, e, now)
+			if err != nil {
+				return "", "", err
+			}
+			return r.Start.Format("2006-01-02"), r.End.Format("2006-01-02"), nil
 		}
-		r, err := timeperiod.ResolvePeriod(s, e, now)
+		d, err := timeperiod.ResolveDay(s, now)
 		if err != nil {
 			return "", "", err
 		}
-		return r.Start.Format("2006-01-02"), r.End.Format("2006-01-02"), nil
+		return d.Format("2006-01-02"), "", nil
 	}
 	return now.Format("2006-01-02"), "", nil
 }

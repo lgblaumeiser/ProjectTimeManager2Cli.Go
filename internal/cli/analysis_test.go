@@ -91,3 +91,25 @@ func TestAnalysisAbsolutePeriod(t *testing.T) {
 		t.Fatalf("code=%d stderr=%q", code, stderr.String())
 	}
 }
+
+func TestAnalysisPeriodStartAlone(t *testing.T) {
+	saveAnalysisCredentials(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wantStart := time.Now().AddDate(0, 0, -30).Format("2006-01-02")
+		if r.URL.Query().Get("startdate") != wantStart {
+			t.Errorf("startdate = %q, want %q", r.URL.Query().Get("startdate"), wantStart)
+		}
+		if _, present := r.URL.Query()["enddate"]; present {
+			t.Errorf("enddate should be omitted, got %q", r.URL.Query().Get("enddate"))
+		}
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer server.Close()
+	t.Setenv("PTM_API_URL", server.URL)
+
+	var stdout, stderr bytes.Buffer
+	code := NewApp("test").Run([]string{"ha", "--period-start", "-30", "--format=json"}, &stdout, &stderr)
+	if code != ExitSuccess {
+		t.Fatalf("code=%d stderr=%q", code, stderr.String())
+	}
+}

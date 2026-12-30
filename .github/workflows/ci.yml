@@ -65,6 +65,14 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Test native macOS arm64
+        if: matrix.goos == 'darwin' && matrix.goarch == 'arm64'
+        run: go test ./...
+
+      - name: Vet native macOS arm64
+        if: matrix.goos == 'darwin' && matrix.goarch == 'arm64'
+        run: go vet ./...
+
       - name: Build
         env:
           GOOS: ${{ matrix.goos }}

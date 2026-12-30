@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +12,16 @@ import (
 
 	"github.com/lgblaumeiser/ProjectTimeManager2Cli.Go/internal/auth"
 )
+
+func setupLBTestServer(t *testing.T) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("PTM_API_URL", server.URL)
+}
 
 func TestRunUnknownCommandReturnsUsageError(t *testing.T) {
 	var stdout, stderr bytes.Buffer
@@ -37,6 +49,7 @@ func TestRunRejectsEqualsDateSyntax(t *testing.T) {
 }
 
 func TestRunAcceptsSeparateDateValue(t *testing.T) {
+	setupLBTestServer(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	path := filepath.Join(home, ".ptm", "credentials.json")
@@ -72,6 +85,7 @@ func TestExitCodes(t *testing.T) {
 }
 
 func TestRunAcceptsSeparateRelativeDateOptions(t *testing.T) {
+	setupLBTestServer(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	path := filepath.Join(home, ".ptm", "credentials.json")
@@ -175,6 +189,7 @@ func TestRunMissingTokenOutput(t *testing.T) {
 }
 
 func TestRunWithTokenFile(t *testing.T) {
+	setupLBTestServer(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	path := filepath.Join(home, ".ptm", "credentials.json")
@@ -194,6 +209,7 @@ func TestRunWithTokenFile(t *testing.T) {
 }
 
 func TestRunWithInvalidTokenFile(t *testing.T) {
+	setupLBTestServer(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	path := filepath.Join(home, ".ptm", "credentials.json")

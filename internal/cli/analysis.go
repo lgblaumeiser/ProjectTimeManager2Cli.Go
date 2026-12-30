@@ -74,7 +74,11 @@ func runAnalysisCommand(args []string, format string, stdout, stderr io.Writer, 
 		selectors++
 	}
 	if selectors != 1 {
-		fmt.Fprintln(stderr, "error: analysis requires --day, --month, or both --period-start and --period-end")
+		fmt.Fprintln(stderr, "error: analysis requires --day, --month, or --period-start")
+		return ExitUsage
+	}
+	if hasPeriodEnd && !hasPeriodStart {
+		fmt.Fprintln(stderr, "error: analysis --period-end requires --period-start")
 		return ExitUsage
 	}
 
@@ -105,14 +109,35 @@ func runAnalysisCommand(args []string, format string, stdout, stderr io.Writer, 
 		}
 		start = rangeValue.Start.Format("2006-01-02")
 		end = rangeValue.End.Format("2006-01-02")
+	case hasPeriodStart:
+		resolvedStart, err := timeperiod.ResolveDay(periodStart, now)
+		if err != nil {
+			fmt.Fprintf(stderr, "error: invalid period: %v\n", err)
+			return ExitUsage
+		}
+		start = resolvedStart.Format("2006-01-02")
+		if hasPeriodEnd {
+			rangeValue, err := timeperiod.ResolvePeriod(periodStart, periodEnd, now)
+			if err != nil {
+				fmt.Fprintf(stderr, "error: invalid period: %v\n", err)
+				return ExitUsage
+			}
+			end = rangeValue.End.Format("2006-01-02")
+		}
 	default:
-		fmt.Fprintln(stderr, "error: analysis period requires both --period-start and --period-end")
+		fmt.Fprintln(stderr, "error: analysis requires --day, --month, or --period-start")
 		return ExitUsage
 	}
 
-	result, err := client.RunAnalysis(context.Background(), analyzer, start, end)
-	if err != nil {
-		return writeAPIError(stderr, err)
+	var result api.Analysis
+	var apiErr error
+	if end == "" {
+		result, apiErr = client.RunAnalysis(context.Background(), analyzer, start)
+	} else {
+		result, apiErr = client.RunAnalysis(context.Background(), analyzer, start, end)
+	}
+	if apiErr != nil {
+		return writeAPIError(stderr, apiErr)
 	}
 	if format == "json" {
 		if err := output.JSON(stdout, result); err != nil {

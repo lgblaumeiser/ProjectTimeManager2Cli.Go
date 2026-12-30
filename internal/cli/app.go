@@ -98,24 +98,26 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 		return ExitSuccess
 	}
 
+	if filtered[0] == "--version" {
+		if len(filtered) != 1 {
+			fmt.Fprintln(stderr, "error: --version accepts no arguments")
+			return ExitUsage
+		}
+		fmt.Fprintln(stdout, a.version)
+		return ExitSuccess
+	}
+
 	if filtered[0] == "-h" || filtered[0] == "--help" {
 		writeGlobalHelp(stdout, a.version)
 		return ExitSuccess
 	}
 
 	if filtered[0] == "lb" || filtered[0] == "list_bookings" {
-		if len(filtered) == 1 {
-			if !a.resolveProtectedCredentials(configPath, stderr) {
-				return ExitAuth
-			}
-			return ExitSuccess
-		}
 		seen := make(map[string]bool)
 		for i := 1; i < len(filtered); i++ {
 			arg := filtered[i]
 			if arg == "-h" || arg == "--help" {
-				writeLBHelp(stdout)
-				return ExitSuccess
+				return runBookingCommand(filtered, format, stdout, stderr, nil)
 			}
 			if equalsDateOption(arg) {
 				fmt.Fprintln(stderr, "error: date options require separate option and value syntax (for example --day -1)")
@@ -152,7 +154,18 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 		if !a.resolveProtectedCredentials(configPath, stderr) {
 			return ExitAuth
 		}
-		return ExitSuccess
+		var client *api.Client
+		if a.apiClient != nil {
+			client = a.apiClient
+		} else {
+			var err error
+			client, err = newTask6APIClient(configPath, apiURL)
+			if err != nil {
+				fmt.Fprintln(stderr, "error: unable to load API configuration")
+				return ExitOperational
+			}
+		}
+		return runBookingCommand(filtered, format, stdout, stderr, client)
 	}
 
 	if isActivityCommand(filtered[0]) || isBookingCommand(filtered[0]) {
@@ -208,10 +221,16 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 		if !a.resolveProtectedCredentials(configPath, stderr) {
 			return ExitAuth
 		}
-		client, err := newTask6APIClient(configPath, apiURL)
-		if err != nil {
-			fmt.Fprintln(stderr, "error: unable to load API configuration")
-			return ExitOperational
+		var client *api.Client
+		if a.apiClient != nil {
+			client = a.apiClient
+		} else {
+			var err error
+			client, err = newTask6APIClient(configPath, apiURL)
+			if err != nil {
+				fmt.Fprintln(stderr, "error: unable to load API configuration")
+				return ExitOperational
+			}
 		}
 		if isActivityCommand(filtered[0]) {
 			return runActivityCommand(filtered, format, stdout, stderr, client)
