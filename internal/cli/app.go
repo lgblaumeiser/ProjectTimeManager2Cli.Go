@@ -83,15 +83,9 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 		return ExitSuccess
 	}
 
-	if filtered[0] == "lb" {
+	if filtered[0] == "lb" || filtered[0] == "list_bookings" {
 		if len(filtered) == 1 {
-			credentials, err := auth.LoadCredentials(defaultCredentialsPath())
-			if err != nil || credentials.AccessToken == "" {
-				fmt.Fprintln(stderr, "login required")
-				return ExitAuth
-			}
-			if !credentials.AccessExpiry.IsZero() && !time.Now().Before(credentials.AccessExpiry) {
-				fmt.Fprintln(stderr, "login required")
+			if !a.resolveProtectedCredentials(configPath, stderr) {
 				return ExitAuth
 			}
 			return ExitSuccess
@@ -134,6 +128,9 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 			}
 			fmt.Fprintf(stderr, "error: unknown option %q for lb\n", arg)
 			return ExitUsage
+		}
+		if !a.resolveProtectedCredentials(configPath, stderr) {
+			return ExitAuth
 		}
 		return ExitSuccess
 	}
@@ -319,4 +316,36 @@ func safeAuthError(err error) string {
 		return "authentication failed"
 	}
 	return err.Error()
+}
+
+func (a *App) resolveProtectedCredentials(configPath string, stderr io.Writer) bool {
+	credentials, err := auth.LoadCredentials(defaultCredentialsPath())
+	if err != nil || credentials.AccessToken == "" {
+		fmt.Fprintln(stderr, "login required")
+		return false
+	}
+
+	now := time.Now()
+	if auth.NeedsRefresh(credentials, now, 5*time.Minute) {
+		if credentials.RefreshToken == "" {
+			fmt.Fprintln(stderr, "login required")
+			return false
+		}
+		cfg, err := config.Load(configPath)
+		if err != nil {
+			fmt.Fprintln(stderr, "login required")
+			return false
+		}
+		store := &auth.FileCredentialStore{Path: defaultCredentialsPath()}
+		credentials, err = auth.RefreshAndSave(context.Background(), cfg, credentials, store)
+		if err != nil || credentials.AccessToken == "" {
+			fmt.Fprintln(stderr, "login required")
+			return false
+		}
+		if auth.NeedsRefresh(credentials, time.Now(), 5*time.Minute) {
+			fmt.Fprintln(stderr, "login required")
+			return false
+		}
+	}
+	return true
 }

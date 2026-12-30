@@ -37,6 +37,13 @@ func TestRunRejectsEqualsDateSyntax(t *testing.T) {
 }
 
 func TestRunAcceptsSeparateDateValue(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".ptm", "credentials.json")
+	if err := auth.SaveCredentials(path, auth.Credentials{AccessToken: "test-token", AccessExpiry: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+
 	var stdout, stderr bytes.Buffer
 	code := NewApp("test").Run([]string{"lb", "--day", "-1"}, &stdout, &stderr)
 	if code != ExitSuccess {
@@ -65,6 +72,13 @@ func TestExitCodes(t *testing.T) {
 }
 
 func TestRunAcceptsSeparateRelativeDateOptions(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".ptm", "credentials.json")
+	if err := auth.SaveCredentials(path, auth.Credentials{AccessToken: "test-token", AccessExpiry: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+
 	tests := []struct {
 		name string
 		args []string
@@ -239,5 +253,85 @@ func TestLoginStatusAndLogoutNeverPrintTokens(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("logout did not delete credentials")
+	}
+}
+
+func TestProtectedLBVariantsRequireCredentials(t *testing.T) {
+	for _, command := range []string{"lb", "list_bookings"} {
+		t.Run(command, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			var stdout, stderr bytes.Buffer
+			code := NewApp("test").Run([]string{command}, &stdout, &stderr)
+			if code != ExitAuth {
+				t.Fatalf("Run(%q) exit code = %d, want %d", command, code, ExitAuth)
+			}
+			if !strings.Contains(strings.ToLower(stderr.String()), "login required") {
+				t.Fatalf("Run(%q) stderr = %q, want login guidance", command, stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("Run(%q) stdout = %q, want empty", command, stdout.String())
+			}
+		})
+	}
+}
+
+func TestProtectedLBVariantWithExpiredRefreshRequiresLogin(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".ptm", "credentials.json")
+	secret := "expired-access-never-print"
+	if err := auth.SaveCredentials(path, auth.Credentials{
+		AccessToken:   secret,
+		RefreshToken:  "expired-refresh",
+		AccessExpiry:  time.Now().Add(-time.Hour),
+		RefreshExpiry: time.Now().Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := NewApp("test").Run([]string{"lb", "--day", "-1"}, &stdout, &stderr)
+	if code != ExitAuth {
+		t.Fatalf("exit code = %d, want %d", code, ExitAuth)
+	}
+	if !strings.Contains(strings.ToLower(stderr.String()), "login required") {
+		t.Fatalf("stderr = %q, want login guidance", stderr.String())
+	}
+	if strings.Contains(stdout.String()+stderr.String(), secret) {
+		t.Fatal("lb printed credential data")
+	}
+}
+
+func TestLBValidationPrecedesCredentials(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	tests := []struct {
+		name string
+		args []string
+		want int
+	}{
+		{name: "help", args: []string{"lb", "--help"}, want: ExitSuccess},
+		{name: "equals syntax", args: []string{"lb", "--day=-1"}, want: ExitUsage},
+		{name: "missing value", args: []string{"lb", "--day"}, want: ExitUsage},
+		{name: "invalid value", args: []string{"lb", "--day", "yesterday"}, want: ExitUsage},
+		{name: "conflict", args: []string{"lb", "--day", "-1", "--month", "2026-01"}, want: ExitUsage},
+		{name: "unknown option", args: []string{"lb", "--bogus"}, want: ExitUsage},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := NewApp("test").Run(tt.args, &stdout, &stderr)
+			if code != tt.want {
+				t.Fatalf("exit code = %d, want %d; stderr=%q", code, tt.want, stderr.String())
+			}
+			if strings.Contains(strings.ToLower(stderr.String()), "login required") {
+				t.Fatalf("validation stderr = %q, credentials were checked first", stderr.String())
+			}
+			if tt.want == ExitSuccess && !strings.Contains(stdout.String(), "Usage:") {
+				t.Fatalf("help stdout = %q, want lb help", stdout.String())
+			}
+		})
 	}
 }
