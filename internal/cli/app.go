@@ -326,6 +326,11 @@ func (a *App) resolveProtectedCredentials(configPath string, stderr io.Writer) b
 	}
 
 	now := time.Now()
+	if !credentials.RefreshExpiry.IsZero() && !now.Before(credentials.RefreshExpiry) {
+		fmt.Fprintln(stderr, "login required")
+		return false
+	}
+
 	if auth.NeedsRefresh(credentials, now, 5*time.Minute) {
 		if credentials.RefreshToken == "" {
 			fmt.Fprintln(stderr, "login required")

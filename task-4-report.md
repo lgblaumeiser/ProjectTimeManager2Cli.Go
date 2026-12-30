@@ -94,3 +94,32 @@ go vet ./...
 - `go test ./internal/auth` passes.
 - `go vet ./...` passes.
 - `go test ./...` remains red in `internal/cli`; those tests receive `login required` and exit code 3 instead of their expected argument/help exit codes.
+
+## Expired refresh credential fix — 2026-12-30
+
+### Changed
+
+- Protected credential resolution now rejects credentials immediately when `RefreshExpiry` is nonzero and elapsed, even if the access token is otherwise usable.
+- Added a CLI regression test for a future access expiry plus past refresh expiry; it requires exit code 3, login guidance, empty stdout, and no credential disclosure.
+
+### RED
+
+The focused regression test initially failed:
+
+```text
+exit code = 0, want 3
+```
+
+### GREEN
+
+After the minimal credential-gate change:
+
+```text
+ok github.com/lgblaumeiser/ProjectTimeManager2Cli.Go/internal/cli
+```
+
+### Final verification
+
+- `gofmt -w $(git ls-files '*.go')` completed.
+- `go test ./...` passed for all packages.
+- `go vet ./...` completed with no findings.

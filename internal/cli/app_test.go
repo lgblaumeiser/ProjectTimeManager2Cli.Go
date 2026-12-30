@@ -303,6 +303,36 @@ func TestProtectedLBVariantWithExpiredRefreshRequiresLogin(t *testing.T) {
 	}
 }
 
+func TestProtectedLBWithValidAccessAndExpiredRefreshRequiresLogin(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".ptm", "credentials.json")
+	secret := "valid-access-never-print"
+	if err := auth.SaveCredentials(path, auth.Credentials{
+		AccessToken:   secret,
+		RefreshToken:  "expired-refresh",
+		AccessExpiry:  time.Now().Add(time.Hour),
+		RefreshExpiry: time.Now().Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := NewApp("test").Run([]string{"lb", "--day", "-1"}, &stdout, &stderr)
+	if code != ExitAuth {
+		t.Fatalf("exit code = %d, want %d", code, ExitAuth)
+	}
+	if !strings.Contains(strings.ToLower(stderr.String()), "login required") {
+		t.Fatalf("stderr = %q, want login guidance", stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want no API output", stdout.String())
+	}
+	if strings.Contains(stdout.String()+stderr.String(), secret) {
+		t.Fatal("lb printed credential data")
+	}
+}
+
 func TestLBValidationPrecedesCredentials(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
