@@ -127,7 +127,7 @@ func runBookingCommand(args []string, format string, stdout, stderr io.Writer, c
 			return ExitOperational
 		}
 		if format == "json" {
-			if err := output.JSON(stdout, map[string]any{"success": true}); err != nil {
+			if err := output.JSON(stdout, nil); err != nil {
 				return ExitOperational
 			}
 			return ExitSuccess

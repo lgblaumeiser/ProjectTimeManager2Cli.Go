@@ -103,8 +103,8 @@ func TestActivityDelete204(t *testing.T) {
 				t.Fatalf("delete: code=%d stderr=%q", code, stderr.String())
 			}
 			if tt.wantJSON {
-				if stdout.String() != "{\"success\":true}\n" {
-					t.Fatalf("delete JSON = %q, want success JSON", stdout.String())
+				if stdout.String() != "null\n" {
+					t.Fatalf("delete JSON = %q, want null", stdout.String())
 				}
 			} else if stdout.String() != "deleted\n" {
 				t.Fatalf("delete table = %q, want deleted text", stdout.String())

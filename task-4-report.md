@@ -123,3 +123,35 @@ ok github.com/lgblaumeiser/ProjectTimeManager2Cli.Go/internal/cli
 - `gofmt -w $(git ls-files '*.go')` completed.
 - `go test ./...` passed for all packages.
 - `go vet ./...` completed with no findings.
+
+## DELETE 204 JSON output fix — 2026-12-30
+
+### Changed
+
+- Activity deletion in JSON format now writes `null` to stdout for a 204 response instead of `{"success":true}`.
+- Booking deletion in JSON format now writes `null` to stdout for a 204 response instead of `{"success":true}`.
+- Table output remains `deleted` on stdout; no success text was added to stderr.
+- Updated activity and booking delete regression tests to expect `null`.
+
+### RED
+
+The focused activity 204 test failed before the implementation change:
+
+```text
+delete JSON = "{\"success\":true}\n", want null
+```
+
+### GREEN
+
+After changing both delete paths:
+
+```text
+go test ./internal/cli -run 'Test.*Delete204'
+ok github.com/lgblaumeiser/ProjectTimeManager2Cli.Go/internal/cli
+```
+
+### Final verification
+
+- `gofmt -w .` completed.
+- `go test ./...` passed for all packages.
+- `go vet ./...` completed with no findings.
