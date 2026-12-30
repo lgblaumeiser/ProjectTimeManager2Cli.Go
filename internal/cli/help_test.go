@@ -15,7 +15,7 @@ func TestRunFormatsGlobalHelp(t *testing.T) {
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
-	for _, want := range []string{"-h", "--help", "--format", "lb"} {
+	for _, want := range []string{"-h", "--help", "--format", "lb", "backend configure"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Fatalf("help output missing %q: %q", want, stdout.String())
 		}

@@ -36,6 +36,7 @@ func TestDocumentationCoversLegacyCommandsAndOperations(t *testing.T) {
 		"ha", "hour_analysis", "ac", "activities_analysis", "pa", "projects_analysis",
 		"backup", "restore", "licenses", "login", "logout", "login status",
 		"backend start", "backend stop", "backend status", "backend logs",
+		"backend configure",
 		"--api-url", "--config", "--format", "-h", "--help",
 		"--day -1", "--month -1", "--period-start -30", "--period-end -1",
 		"~/.ptm", "Pocket ID", "--force", "GitHub Actions", "GitHub Release",

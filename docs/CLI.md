@@ -150,6 +150,7 @@ ptm licenses --format json
 The Docker lifecycle commands manage the complete PTM, Pocket ID and JWKS stack:
 
 ```text
+ptm backend configure
 ptm backend start
 ptm backend status
 ptm backend logs
@@ -157,6 +158,8 @@ ptm backend logs --follow
 ptm backend logs -f
 ptm backend stop
 ```
+
+`backend configure` interactively writes a config file (default `~/.ptm/config.yaml`) and does not start Docker. It requires a backend image input, defaults the project name to `ptm` when left blank, and refuses to overwrite an existing destination. Use global `--config PATH` to write to another file.
 
 `backend stop` stops containers but never deletes persistent data. Persistent state remains below `~/.ptm`; see [Docker.md](Docker.md).
 

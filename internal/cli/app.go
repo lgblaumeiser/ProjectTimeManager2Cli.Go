@@ -25,10 +25,11 @@ type App struct {
 	version          string
 	apiClient        *api.Client
 	backendCommander appdocker.Commander
+	stdin            io.Reader
 }
 
 func NewApp(version string) *App {
-	return &App{version: version}
+	return &App{version: version, stdin: os.Stdin}
 }
 
 // SetAPIClient overrides API client construction for testability.
@@ -376,7 +377,7 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 		} else {
 			readyProbe = func(context.Context, string) error { return nil }
 		}
-		return runBackendCommand(filtered, configPath, apiURL, commander, readyProbe, stdout, stderr)
+		return runBackendCommand(filtered, configPath, apiURL, a.stdin, commander, readyProbe, stdout, stderr)
 	}
 
 	if filtered[0] == "status" {
@@ -499,7 +500,7 @@ func writeGlobalHelp(w io.Writer, version string) {
 	fmt.Fprintln(w, "  login status      show local credential status")
 	fmt.Fprintln(w, "  status            show local credential status")
 	fmt.Fprintln(w, "  logout            delete local credentials")
-	fmt.Fprintln(w, "  backend start|stop|status|logs  manage the local backend stack")
+	fmt.Fprintln(w, "  backend configure|start|stop|status|logs  manage the local backend stack")
 	fmt.Fprintln(w, "\nGlobal options:")
 	fmt.Fprintln(w, "  -h, --help        show help")
 	fmt.Fprintln(w, "  --format table|json  select output format")
