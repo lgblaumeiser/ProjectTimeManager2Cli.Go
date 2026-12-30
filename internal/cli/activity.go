@@ -16,7 +16,7 @@ import (
 
 func isActivityCommand(name string) bool {
 	switch name {
-	case "aa", "ca", "la", "add_activity", "change_activity", "list_activities":
+	case "aa", "ca", "da", "la", "add_activity", "change_activity", "delete_activity", "list_activities":
 		return true
 	}
 	return false
@@ -148,6 +148,33 @@ func runActivityCommand(args []string, format string, stdout, stderr io.Writer, 
 			return writeAPIError(stderr, err)
 		}
 		return renderActivityResult(format, stdout, stderr, updated)
+
+	case "da", "delete_activity":
+		if len(rest) == 0 {
+			fmt.Fprintln(stderr, "error: delete_activity requires an activity ID")
+			return ExitUsage
+		}
+		id, err := strconv.ParseInt(rest[0], 10, 64)
+		if err != nil || id <= 0 {
+			fmt.Fprintln(stderr, "error: delete_activity requires a positive activity ID")
+			return ExitUsage
+		}
+		deleted, err := client.DeleteActivity(context.Background(), id)
+		if err != nil {
+			return writeAPIError(stderr, err)
+		}
+		if !deleted {
+			fmt.Fprintln(stderr, "error: delete_activity returned no 204 response")
+			return ExitOperational
+		}
+		if format == "json" {
+			if err := output.JSON(stdout, map[string]any{"success": true}); err != nil {
+				return ExitOperational
+			}
+			return ExitSuccess
+		}
+		fmt.Fprintln(stdout, "deleted")
+		return ExitSuccess
 	}
 	return ExitUsage
 }

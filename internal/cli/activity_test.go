@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -76,20 +75,44 @@ func TestActivityAliasesAndFields(t *testing.T) {
 
 func TestActivityDelete204(t *testing.T) {
 	saveTask6Credentials(t)
+	deleteCalls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete && r.URL.Path == "/activities/7" {
-			w.WriteHeader(http.StatusNoContent)
+		deleteCalls++
+		if r.Method != http.MethodDelete || r.URL.Path != "/activities/7" {
+			t.Errorf("delete request = %s %s, want DELETE /activities/7", r.Method, r.URL.RequestURI())
+			http.NotFound(w, r)
 			return
 		}
-		http.NotFound(w, r)
+		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
 	t.Setenv("PTM_API_URL", server.URL)
 
-	var stdout, stderr bytes.Buffer
-	code := NewApp("test").Run([]string{"ca", "7", "--hidden=true"}, &stdout, &stderr)
-	_ = os.DevNull
-	_ = code
-	_ = stdout
-	_ = stderr
+	for _, tt := range []struct {
+		name     string
+		args     []string
+		wantJSON bool
+	}{
+		{name: "abbreviation JSON", args: []string{"da", "7", "--format=json"}, wantJSON: true},
+		{name: "long name table", args: []string{"delete_activity", "7"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := NewApp("test").Run(tt.args, &stdout, &stderr)
+			if code != ExitSuccess {
+				t.Fatalf("delete: code=%d stderr=%q", code, stderr.String())
+			}
+			if tt.wantJSON {
+				if stdout.String() != "{\"success\":true}\n" {
+					t.Fatalf("delete JSON = %q, want success JSON", stdout.String())
+				}
+			} else if stdout.String() != "deleted\n" {
+				t.Fatalf("delete table = %q, want deleted text", stdout.String())
+			}
+		})
+	}
+
+	if deleteCalls != 2 {
+		t.Fatalf("DELETE calls = %d, want 2", deleteCalls)
+	}
 }
