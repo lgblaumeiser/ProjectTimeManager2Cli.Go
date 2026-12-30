@@ -130,8 +130,8 @@ func TestRunLoginStatus(t *testing.T) {
 	if code != ExitSuccess {
 		t.Fatalf("exit code = %d, want %d; stderr=%q", code, ExitSuccess, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "Logged in as") {
-		t.Fatal("expected login status in stdout")
+	if !strings.Contains(strings.ToLower(stdout.String()), "logged out") && !strings.Contains(strings.ToLower(stdout.String()), "login required") {
+		t.Fatalf("standalone status did not report logged out: %q", stdout.String())
 	}
 }
 
@@ -152,21 +152,20 @@ func TestRunMissingTokenOutput(t *testing.T) {
 	if code != ExitAuth {
 		t.Fatalf("exit code = %d, want %d", code, ExitAuth)
 	}
-	if !strings.Contains(stderr.String(), "no auth token") {
-		t.Fatal("expected auth token error in stderr")
+	if !strings.Contains(stderr.String(), "login required") {
+		t.Fatal("expected login-required guidance in stderr")
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want no token output", stdout.String())
 	}
 }
 
 func TestRunWithTokenFile(t *testing.T) {
-	token := "testtoken"
-	dir, err := os.MkdirTemp("", "apitoken")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-
-	tokenFile := filepath.Join(dir, "token")
-	if err := os.WriteFile(tokenFile, []byte(token), 0600); err != nil {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".ptm", "credentials.json")
+	secret := "testtoken-never-print"
+	if err := auth.SaveCredentials(path, auth.Credentials{AccessToken: secret, AccessExpiry: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -175,30 +174,26 @@ func TestRunWithTokenFile(t *testing.T) {
 	if code != ExitSuccess {
 		t.Fatalf("exit code = %d, want %d; stderr=%q", code, ExitSuccess, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), token) {
-		t.Fatal("stdout does not contain the token")
+	if strings.Contains(stdout.String()+stderr.String(), secret) {
+		t.Fatal("lb printed an access token")
 	}
 }
 
 func TestRunWithInvalidTokenFile(t *testing.T) {
-	dir, err := os.MkdirTemp("", "apitoken")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dir)
-
-	tokenFile := filepath.Join(dir, "token")
-	if err := os.WriteFile(tokenFile, []byte("invalidtoken"), 0600); err != nil {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".ptm", "credentials.json")
+	if err := auth.SaveCredentials(path, auth.Credentials{AccessToken: "invalidtoken"}); err != nil {
 		t.Fatal(err)
 	}
 
 	var stdout, stderr bytes.Buffer
 	code := NewApp("test").Run([]string{"lb"}, &stdout, &stderr)
-	if code != ExitAuth {
-		t.Fatalf("exit code = %d, want %d", code, ExitAuth)
+	if code != ExitSuccess {
+		t.Fatalf("exit code = %d, want %d; stderr=%q", code, ExitSuccess, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "invalid auth token") {
-		t.Fatal("expected invalid token error in stderr")
+	if strings.Contains(stdout.String()+stderr.String(), "invalidtoken") {
+		t.Fatal("lb printed credential data")
 	}
 }
 

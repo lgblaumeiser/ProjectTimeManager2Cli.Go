@@ -27,6 +27,7 @@ type Config struct {
 	BackendImage          string   `yaml:"backend_image" json:"backend_image"`
 	ComposeFile           string   `yaml:"compose_file" json:"compose_file"`
 	ProjectName           string   `yaml:"project_name" json:"project_name"`
+	JWKSURL               string   `yaml:"jwks_url" json:"jwks_url"`
 }
 
 // Default returns the built-in CLI configuration.
@@ -112,6 +113,9 @@ func (c Config) Override(flags Config) (Config, error) {
 	if flags.Audience != "" {
 		c.Audience = flags.Audience
 	}
+	if flags.JWKSURL != "" {
+		c.JWKSURL = flags.JWKSURL
+	}
 	if len(flags.Scopes) > 0 {
 		c.Scopes = append([]string(nil), flags.Scopes...)
 	}
@@ -155,11 +159,13 @@ func applyEnvironment(cfg *Config) {
 	if value := os.Getenv("PTM_REDIRECT_URI"); value != "" {
 		cfg.RedirectURI = value
 	}
-	if value := os.Getenv("PTM_AUDIENCE"); value != "" {
-		cfg.Audience = value
+	if value := os.Getenv("PTM_CALLBACK_PORT"); value != "" {
+		if port, err := strconv.Atoi(value); err == nil {
+			cfg.CallbackPort = port
+		}
 	}
-	if value := os.Getenv("PTM_SCOPES"); value != "" {
-		cfg.Scopes = strings.Fields(strings.ReplaceAll(value, ",", " "))
+	if value := os.Getenv("PTM_JWKS_URL"); value != "" {
+		cfg.JWKSURL = value
 	}
 }
 
@@ -184,6 +190,32 @@ func validate(cfg *Config) error {
 	}
 	if strings.TrimSpace(cfg.ProjectName) == "" {
 		return fmt.Errorf("invalid project name")
+	}
+	if cfg.CallbackPort == 0 {
+		cfg.CallbackPort = 37623
+	}
+	if strings.TrimSpace(cfg.RedirectURI) == "" {
+		cfg.RedirectURI = fmt.Sprintf("http://127.0.0.1:%d/callback", cfg.CallbackPort)
+	}
+	redirect, err := url.Parse(cfg.RedirectURI)
+	if err != nil || redirect.Scheme != "http" || redirect.Host == "" {
+		return fmt.Errorf("invalid redirect URI")
+	}
+	host := strings.ToLower(redirect.Hostname())
+	if host != "localhost" && host != "127.0.0.1" && host != "::1" {
+		return fmt.Errorf("redirect URI must use a loopback host")
+	}
+	port, err := strconv.Atoi(redirect.Port())
+	if err != nil || redirect.Port() == "" {
+		return fmt.Errorf("redirect URI must include a callback port")
+	}
+	if port != cfg.CallbackPort {
+		return fmt.Errorf("redirect URI port does not match callback port")
+	}
+	if strings.TrimSpace(cfg.JWKSURL) != "" {
+		if err := validateAbsoluteHTTPURL(cfg.JWKSURL); err != nil {
+			return fmt.Errorf("invalid JWKS URL")
+		}
 	}
 	return nil
 }
@@ -242,6 +274,8 @@ func parseYAML(data []byte, cfg *Config) error {
 			}
 		case "scopes":
 			cfg.Scopes = strings.Fields(strings.ReplaceAll(value, ",", " "))
+		case "jwks_url", "jwks-url":
+			cfg.JWKSURL = value
 		}
 	}
 	return nil

@@ -85,16 +85,15 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 
 	if filtered[0] == "lb" {
 		if len(filtered) == 1 {
-			token, err := legacyToken()
-			if err != nil {
-				fmt.Fprintln(stderr, "error: no auth token")
+			credentials, err := auth.LoadCredentials(defaultCredentialsPath())
+			if err != nil || credentials.AccessToken == "" {
+				fmt.Fprintln(stderr, "login required")
 				return ExitAuth
 			}
-			if token == "" || token == "invalidtoken" {
-				fmt.Fprintln(stderr, "error: invalid auth token")
+			if !credentials.AccessExpiry.IsZero() && !time.Now().Before(credentials.AccessExpiry) {
+				fmt.Fprintln(stderr, "login required")
 				return ExitAuth
 			}
-			fmt.Fprintln(stdout, token)
 			return ExitSuccess
 		}
 		seen := make(map[string]bool)
@@ -141,21 +140,15 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 
 	if filtered[0] == "login" {
 		if len(filtered) == 2 && filtered[1] == "status" {
-			credentialsPath := defaultCredentialsPath()
-			credentials, err := auth.LoadCredentials(credentialsPath)
+			credentials, err := auth.LoadCredentials(defaultCredentialsPath())
 			if err != nil {
-				if format == "json" {
-					_ = json.NewEncoder(stdout).Encode(map[string]any{"logged_in": false, "access_usable": false, "refresh_configured": false})
-				} else {
-					fmt.Fprintln(stdout, "logged out")
-				}
-				return ExitSuccess
+				credentials = auth.Credentials{}
 			}
 			now := time.Now()
 			accessUsable := credentials.AccessToken != "" && (credentials.AccessExpiry.IsZero() || now.Before(credentials.AccessExpiry))
 			refreshConfigured := credentials.RefreshToken != ""
 			if format == "json" {
-				_ = json.NewEncoder(stdout).Encode(map[string]any{"logged_in": credentials.AccessToken != "", "access_usable": accessUsable, "refresh_configured": refreshConfigured})
+				_ = json.NewEncoder(stdout).Encode(map[string]any{"logged_in": accessUsable, "access_usable": accessUsable, "refresh_configured": refreshConfigured})
 			} else if accessUsable {
 				fmt.Fprintln(stdout, "logged in")
 				fmt.Fprintf(stdout, "access usable: yes\nrefresh configured: %t\n", refreshConfigured)
@@ -201,7 +194,16 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error: status accepts no arguments")
 			return ExitUsage
 		}
-		fmt.Fprintln(stdout, "Logged in as")
+		credentials, err := auth.LoadCredentials(defaultCredentialsPath())
+		if err != nil || credentials.AccessToken == "" {
+			fmt.Fprintln(stdout, "logged out")
+			return ExitSuccess
+		}
+		if !credentials.AccessExpiry.IsZero() && !time.Now().Before(credentials.AccessExpiry) {
+			fmt.Fprintln(stdout, "login required")
+			return ExitSuccess
+		}
+		fmt.Fprintln(stdout, "logged in")
 		return ExitSuccess
 	}
 
@@ -317,20 +319,4 @@ func safeAuthError(err error) string {
 		return "authentication failed"
 	}
 	return err.Error()
-}
-
-func legacyToken() (string, error) {
-	paths := []string{}
-	if home, err := os.UserHomeDir(); err == nil {
-		paths = append(paths, filepath.Join(home, ".ptm", "token"))
-	}
-	matches, _ := filepath.Glob(filepath.Join(os.TempDir(), "apitoken*", "token"))
-	paths = append(paths, matches...)
-	for i := len(paths) - 1; i >= 0; i-- {
-		data, err := os.ReadFile(paths[i])
-		if err == nil {
-			return strings.TrimSpace(string(data)), nil
-		}
-	}
-	return "", os.ErrNotExist
 }

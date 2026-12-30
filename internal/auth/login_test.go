@@ -5,6 +5,13 @@ package auth
 
 import (
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -137,7 +144,7 @@ func TestDiscoveryRejectsIssuerMismatch(t *testing.T) {
 	cfg.Issuer = server.URL
 	cfg.AuthorizationEndpoint = ""
 	cfg.TokenEndpoint = ""
-	_, _, _, err := discovery(cfg)
+	_, _, _, _, err := discovery(cfg)
 	if err == nil || !strings.Contains(err.Error(), "issuer mismatch") {
 		t.Fatalf("discovery issuer mismatch error = %v", err)
 	}
@@ -157,6 +164,7 @@ func TestLoginCallbackStateMismatch(t *testing.T) {
 	cfg.AuthorizationEndpoint = server.URL + "/authorize"
 	cfg.TokenEndpoint = server.URL + "/token"
 	cfg.RedirectURI = "http://127.0.0.1:37623/callback"
+	cfg.JWKSURL = "https://issuer.example/jwks"
 
 	store := &memoryCredentialStore{}
 	old := BrowserOpener
@@ -182,5 +190,199 @@ func TestLoginCallbackStateMismatch(t *testing.T) {
 	_, err := Login(ctx, cfg, store)
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "state") {
 		t.Fatalf("Login mismatch error = %v", err)
+	}
+}
+
+func TestRefreshExpiryRequiresLoginImmediately(t *testing.T) {
+	cfg := config.Default()
+	creds := Credentials{RefreshToken: "refresh", RefreshExpiry: time.Now().Add(-time.Minute)}
+	_, err := Refresh(context.Background(), cfg, creds)
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "login required") {
+		t.Fatalf("expired refresh error = %v, want login required", err)
+	}
+}
+
+func TestRefreshAndSavePersistsUpdatedCredentials(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_in":900,"scope":"openid ptm:access"}`))
+	}))
+	defer server.Close()
+
+	cfg := config.Default()
+	cfg.Issuer = server.URL
+	cfg.TokenEndpoint = server.URL
+	store := &memoryCredentialStore{}
+	initial := Credentials{Issuer: server.URL, ClientID: cfg.ClientID, AccessToken: "old-access", RefreshToken: "old-refresh", Scopes: []string{"openid", "ptm:access"}}
+
+	got, err := RefreshAndSave(context.Background(), cfg, initial, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.credentials.AccessToken != got.AccessToken || got.RefreshToken != "rotated-refresh" {
+		t.Fatal("RefreshAndSave did not persist rotated credentials")
+	}
+}
+
+func TestRefreshRejectsMissingRequiredScope(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"new-access","expires_in":900,"scope":"openid"}`))
+	}))
+	defer server.Close()
+
+	cfg := config.Default()
+	cfg.Issuer = server.URL
+	cfg.TokenEndpoint = server.URL
+	cfg.Scopes = []string{"openid", "ptm:access"}
+	creds := Credentials{Issuer: server.URL, ClientID: cfg.ClientID, RefreshToken: "old-refresh", Scopes: []string{"openid", "ptm:access"}}
+	_, err := Refresh(context.Background(), cfg, creds)
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "scope") {
+		t.Fatalf("missing scope error = %v", err)
+	}
+}
+
+func TestRefreshPreservesScopesWhenResponseOmitsScope(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"new-access","expires_in":900}`))
+	}))
+	defer server.Close()
+
+	cfg := config.Default()
+	cfg.Issuer = server.URL
+	cfg.TokenEndpoint = server.URL
+	cfg.Scopes = nil
+	creds := Credentials{Issuer: server.URL, ClientID: cfg.ClientID, RefreshToken: "old-refresh", Scopes: []string{"openid", "ptm:access"}}
+	got, err := Refresh(context.Background(), cfg, creds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Scopes) != 2 || got.Scopes[1] != "ptm:access" {
+		t.Fatalf("preserved scopes = %v", got.Scopes)
+	}
+}
+
+func TestRefreshAcceptsMissingOfflineAccess(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"new-access","expires_in":900,"scope":"openid ptm:access"}`))
+	}))
+	defer server.Close()
+
+	cfg := config.Default()
+	cfg.Issuer = server.URL
+	cfg.TokenEndpoint = server.URL
+	cfg.Scopes = []string{"openid", "offline_access", "ptm:access"}
+	creds := Credentials{Issuer: server.URL, ClientID: cfg.ClientID, RefreshToken: "old-refresh", Scopes: []string{"openid", "offline_access", "ptm:access"}}
+
+	got, err := Refresh(context.Background(), cfg, creds)
+	if err != nil {
+		t.Fatalf("refresh rejected response without offline_access: %v", err)
+	}
+	if len(got.Scopes) != 2 || got.Scopes[0] != "openid" || got.Scopes[1] != "ptm:access" {
+		t.Fatalf("refreshed scopes = %v, want openid and ptm:access", got.Scopes)
+	}
+}
+
+func TestRefreshRejectsMissingConfiguredAccessScope(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		scope string
+	}{
+		{name: "missing openid", scope: "ptm:access"},
+		{name: "missing ptm access", scope: "openid"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"access_token":"new-access","expires_in":900,"scope":"` + test.scope + `"}`))
+			}))
+			defer server.Close()
+
+			cfg := config.Default()
+			cfg.Issuer = server.URL
+			cfg.TokenEndpoint = server.URL
+			cfg.Scopes = []string{"openid", "offline_access", "ptm:access"}
+			creds := Credentials{Issuer: server.URL, ClientID: cfg.ClientID, RefreshToken: "old-refresh", Scopes: cfg.Scopes}
+
+			_, err := Refresh(context.Background(), cfg, creds)
+			if err == nil || !strings.Contains(strings.ToLower(err.Error()), "scope") {
+				t.Fatalf("missing scope error = %v, want required scope rejection", err)
+			}
+		})
+	}
+}
+
+func TestDiscoveryResolvesJWKSURI(t *testing.T) {
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"issuer":"` + server.URL + `","authorization_endpoint":"` + server.URL + `/authorize","token_endpoint":"` + server.URL + `/token","jwks_uri":"` + server.URL + `/jwks"}`))
+	}))
+	defer server.Close()
+
+	cfg := config.Default()
+	cfg.Issuer = server.URL
+	cfg.AuthorizationEndpoint = ""
+	cfg.TokenEndpoint = ""
+
+	_, _, _, jwksURL, err := discovery(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jwksURL != server.URL+"/jwks" {
+		t.Fatalf("JWKS URL = %q, want %q", jwksURL, server.URL+"/jwks")
+	}
+}
+
+const serverURLPlaceholder = "SERVER_URL"
+
+func TestValidateIDTokenWithJWKSRejectsMissingToken(t *testing.T) {
+	cfg := config.Default()
+	cfg.JWKSURL = "https://issuer.example/jwks"
+	if err := validateIDTokenWithJWKS(context.Background(), "", cfg.Issuer, cfg.Audience, cfg); err == nil {
+		t.Fatal("missing ID token was accepted")
+	}
+}
+
+func TestValidateIDTokenWithJWKSVerifiesRS256(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := base64.RawURLEncoding.EncodeToString(key.PublicKey.N.Bytes())
+	eBytes := big.NewInt(int64(key.PublicKey.E)).Bytes()
+	e := base64.RawURLEncoding.EncodeToString(eBytes)
+
+	jwks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]any{{"kty": "RSA", "kid": "test-key", "use": "sig", "alg": "RS256", "n": n, "e": e}}})
+	}))
+	defer jwks.Close()
+
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","kid":"test-key","typ":"JWT"}`))
+	payloadBytes, _ := json.Marshal(map[string]any{
+		"iss": "https://issuer.example",
+		"aud": "ptm-cli",
+		"exp": time.Now().Add(time.Hour).Unix(),
+		"iat": time.Now().Add(-time.Minute).Unix(),
+		"nbf": time.Now().Add(-time.Minute).Unix(),
+	})
+	payload := base64.RawURLEncoding.EncodeToString(payloadBytes)
+	signed := header + "." + payload
+	digest := sha256.Sum256([]byte(signed))
+	signature, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := signed + "." + base64.RawURLEncoding.EncodeToString(signature)
+
+	cfg := config.Default()
+	cfg.Issuer = "https://issuer.example"
+	cfg.Audience = "ptm-cli"
+	cfg.JWKSURL = jwks.URL
+	if err := validateIDTokenWithJWKS(context.Background(), raw, cfg.Issuer, cfg.Audience, cfg); err != nil {
+		t.Fatalf("valid signed ID token rejected: %v", err)
 	}
 }

@@ -138,3 +138,37 @@ func TestOverrideRejectsInvalidRequiredValues(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadRedirectURIAndCallbackPortConsistency(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		content string
+	}{
+		{name: "non loopback host", content: "redirect_uri: http://example.com:37623/callback\ncallback_port: 37623\n"},
+		{name: "port mismatch", content: "redirect_uri: http://127.0.0.1:37624/callback\ncallback_port: 37623\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(test.content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(path); err == nil {
+				t.Fatal("Load() accepted inconsistent callback configuration")
+			}
+		})
+	}
+}
+
+func TestLoadBlankRedirectUsesFixedCallbackPort(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("redirect_uri: \"\"\ncallback_port: 37623\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.RedirectURI != "http://127.0.0.1:37623/callback" {
+		t.Fatalf("RedirectURI = %q", got.RedirectURI)
+	}
+}

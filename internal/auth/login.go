@@ -5,13 +5,18 @@ package auth
 
 import (
 	"context"
+	"crypto"
+	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -132,17 +137,18 @@ func randomState() (string, error) {
 	return string(verifier), nil
 }
 
-func discovery(cfg config.Config) (authorizationEndpoint, tokenEndpoint, issuer string, err error) {
+func discovery(cfg config.Config) (authorizationEndpoint, tokenEndpoint, issuer, jwksURL string, err error) {
 	issuer = strings.TrimRight(cfg.Issuer, "/")
 	authorizationEndpoint = cfg.AuthorizationEndpoint
 	tokenEndpoint = cfg.TokenEndpoint
-	if authorizationEndpoint != "" && tokenEndpoint != "" {
-		return authorizationEndpoint, tokenEndpoint, issuer, nil
+	jwksURL = cfg.JWKSURL
+	if authorizationEndpoint != "" && tokenEndpoint != "" && jwksURL != "" {
+		return authorizationEndpoint, tokenEndpoint, issuer, jwksURL, nil
 	}
 
 	document, err := fetchDiscoveryDocument(issuer)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	if authorizationEndpoint == "" {
 		authorizationEndpoint = document.AuthorizationEndpoint
@@ -150,10 +156,13 @@ func discovery(cfg config.Config) (authorizationEndpoint, tokenEndpoint, issuer 
 	if tokenEndpoint == "" {
 		tokenEndpoint = document.TokenEndpoint
 	}
-	if authorizationEndpoint == "" || tokenEndpoint == "" {
-		return "", "", "", fmt.Errorf("OIDC discovery missing endpoints")
+	if jwksURL == "" {
+		jwksURL = document.JWKSURI
 	}
-	return authorizationEndpoint, tokenEndpoint, issuer, nil
+	if authorizationEndpoint == "" || tokenEndpoint == "" {
+		return "", "", "", "", fmt.Errorf("OIDC discovery missing endpoints")
+	}
+	return authorizationEndpoint, tokenEndpoint, issuer, jwksURL, nil
 }
 
 func refreshDiscovery(cfg config.Config) (tokenEndpoint, issuer string, err error) {
@@ -176,11 +185,13 @@ func fetchDiscoveryDocument(issuer string) (struct {
 	Issuer                string `json:"issuer"`
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
 	TokenEndpoint         string `json:"token_endpoint"`
+	JWKSURI               string `json:"jwks_uri"`
 }, error) {
 	var document struct {
 		Issuer                string `json:"issuer"`
 		AuthorizationEndpoint string `json:"authorization_endpoint"`
 		TokenEndpoint         string `json:"token_endpoint"`
+		JWKSURI               string `json:"jwks_uri"`
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -243,7 +254,7 @@ func exchange(ctx context.Context, endpoint string, values url.Values) (tokenRes
 
 func validateIDToken(raw, issuer, audience string) error {
 	if raw == "" {
-		return nil
+		return fmt.Errorf("ID token is required")
 	}
 	parts := strings.Split(raw, ".")
 	if len(parts) != 3 {
@@ -282,6 +293,125 @@ func validateIDToken(raw, issuer, audience string) error {
 	return nil
 }
 
+func validateIDTokenWithJWKS(ctx context.Context, raw, issuer, audience string, cfg config.Config) error {
+	if raw == "" {
+		return fmt.Errorf("ID token is required")
+	}
+	if cfg.JWKSURL == "" {
+		return fmt.Errorf("JWKS URL is required")
+	}
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 {
+		return fmt.Errorf("invalid ID token")
+	}
+	headerJSON, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return fmt.Errorf("invalid ID token")
+	}
+	var header struct {
+		Algorithm string `json:"alg"`
+		KeyID     string `json:"kid"`
+	}
+	if err := json.Unmarshal(headerJSON, &header); err != nil || header.Algorithm != "RS256" {
+		return fmt.Errorf("unsupported ID token algorithm")
+	}
+	payloadJSON, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return fmt.Errorf("invalid ID token")
+	}
+	var claims struct {
+		Issuer string `json:"iss"`
+		Aud    any    `json:"aud"`
+		Exp    int64  `json:"exp"`
+		Nbf    int64  `json:"nbf"`
+	}
+	if err := json.Unmarshal(payloadJSON, &claims); err != nil {
+		return fmt.Errorf("invalid ID token")
+	}
+	if issuer != "" && claims.Issuer != issuer && strings.TrimRight(claims.Issuer, "/") != strings.TrimRight(issuer, "/") {
+		return fmt.Errorf("ID token issuer mismatch")
+	}
+	if audience != "" {
+		valid := false
+		switch aud := claims.Aud.(type) {
+		case string:
+			valid = aud == audience
+		case []any:
+			for _, item := range aud {
+				if item == audience {
+					valid = true
+				}
+			}
+		}
+		if !valid {
+			return fmt.Errorf("ID token audience mismatch")
+		}
+	}
+	now := time.Now().Unix()
+	if claims.Exp != 0 && now >= claims.Exp {
+		return fmt.Errorf("ID token expired")
+	}
+	if claims.Nbf != 0 && now < claims.Nbf {
+		return fmt.Errorf("ID token not active")
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.JWKSURL, nil)
+	if err != nil {
+		return fmt.Errorf("unable to build JWKS request")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("JWKS request failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("JWKS request returned status %d", resp.StatusCode)
+	}
+	var jwks struct {
+		Keys []struct {
+			Kty string `json:"kty"`
+			Kid string `json:"kid"`
+			Alg string `json:"alg"`
+			N   string `json:"n"`
+			E   string `json:"e"`
+		} `json:"keys"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&jwks); err != nil {
+		return fmt.Errorf("invalid JWKS document")
+	}
+	var public *rsa.PublicKey
+	for _, key := range jwks.Keys {
+		if key.Kty == "RSA" && key.Kid == header.KeyID && (key.Alg == "" || key.Alg == "RS256") {
+			nBytes, err := base64.RawURLEncoding.DecodeString(key.N)
+			if err != nil {
+				continue
+			}
+			eBytes, err := base64.RawURLEncoding.DecodeString(key.E)
+			if err != nil {
+				continue
+			}
+			e := 0
+			for _, b := range eBytes {
+				e = e*256 + int(b)
+			}
+			public = &rsa.PublicKey{N: new(big.Int).SetBytes(nBytes), E: e}
+			break
+		}
+	}
+	if public == nil {
+		return fmt.Errorf("ID token signing key not found")
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		return fmt.Errorf("invalid ID token signature")
+	}
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if err := rsa.VerifyPKCS1v15(public, crypto.SHA256, digest[:], signature); err != nil {
+		return fmt.Errorf("invalid ID token signature")
+	}
+	return nil
+}
+
 func saveCredentialStore(store CredentialStore, credentials Credentials) error {
 	if store == nil {
 		return fmt.Errorf("credential store unavailable")
@@ -297,13 +427,38 @@ func saveCredentialStore(store CredentialStore, credentials Credentials) error {
 }
 
 func Login(ctx context.Context, cfg config.Config, store CredentialStore) (Credentials, error) {
-	authorizationEndpoint, tokenEndpoint, issuer, err := discovery(cfg)
+	authorizationEndpoint, tokenEndpoint, issuer, jwksURL, err := discovery(cfg)
 	if err != nil {
 		return Credentials{}, err
 	}
-	redirectURI := cfg.RedirectURI
-	if redirectURI == "" {
-		redirectURI = "http://127.0.0.1:37623/callback"
+	if jwksURL == "" {
+		return Credentials{}, fmt.Errorf("OIDC discovery missing jwks_uri")
+	}
+	cfg.JWKSURL = jwksURL
+
+	detectedRedirect := cfg.RedirectURI
+	if detectedRedirect == "" {
+		port := cfg.CallbackPort
+		if port == 0 {
+			port = 37623
+		}
+		detectedRedirect = fmt.Sprintf("http://127.0.0.1:%d/callback", port)
+	}
+	redirectURI := detectedRedirect
+	parsedRedirect, err := url.Parse(redirectURI)
+	if err != nil || parsedRedirect.Scheme != "http" {
+		return Credentials{}, fmt.Errorf("invalid callback URI")
+	}
+	host := strings.ToLower(parsedRedirect.Hostname())
+	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		return Credentials{}, fmt.Errorf("callback URI must use localhost")
+	}
+	callbackPort, err := strconv.Atoi(parsedRedirect.Port())
+	if err != nil || parsedRedirect.Port() == "" {
+		return Credentials{}, fmt.Errorf("callback URI must include a fixed loopback port")
+	}
+	if cfg.CallbackPort != 0 && callbackPort != cfg.CallbackPort {
+		return Credentials{}, fmt.Errorf("callback URI port does not match callback port")
 	}
 	verifier, challenge, err := NewPKCE()
 	if err != nil {
@@ -360,7 +515,7 @@ func Login(ctx context.Context, cfg config.Config, store CredentialStore) (Crede
 	if err != nil {
 		return Credentials{}, err
 	}
-	if err := validateIDToken(tokens.IDToken, issuer, cfg.Audience); err != nil {
+	if err := validateIDTokenWithJWKS(ctx, tokens.IDToken, issuer, cfg.Audience, cfg); err != nil {
 		return Credentials{}, err
 	}
 
@@ -398,6 +553,9 @@ func NeedsRefresh(credentials Credentials, now time.Time, threshold time.Duratio
 }
 
 func Refresh(ctx context.Context, cfg config.Config, credentials Credentials) (Credentials, error) {
+	if !credentials.RefreshExpiry.IsZero() && !time.Now().Before(credentials.RefreshExpiry) {
+		return Credentials{}, fmt.Errorf("login required: refresh token expired")
+	}
 	if credentials.RefreshToken == "" {
 		return Credentials{}, fmt.Errorf("login required: no refresh token configured")
 	}
@@ -434,6 +592,33 @@ func Refresh(ctx context.Context, cfg config.Config, credentials Credentials) (C
 	}
 	if tokens.Scope != "" {
 		updated.Scopes = strings.Fields(tokens.Scope)
+		required := cfg.Scopes
+		if len(required) == 0 {
+			required = credentials.Scopes
+		}
+		returned := make(map[string]bool)
+		for _, scope := range updated.Scopes {
+			returned[scope] = true
+		}
+		for _, scope := range required {
+			if scope == "" || scope == "offline_access" {
+				continue
+			}
+			if !returned[scope] {
+				return Credentials{}, fmt.Errorf("login required: refresh response missing required scope %q", scope)
+			}
+		}
+	}
+	return updated, nil
+}
+
+func RefreshAndSave(ctx context.Context, cfg config.Config, credentials Credentials, store CredentialStore) (Credentials, error) {
+	updated, err := Refresh(ctx, cfg, credentials)
+	if err != nil {
+		return Credentials{}, err
+	}
+	if err := saveCredentialStore(store, updated); err != nil {
+		return Credentials{}, err
 	}
 	return updated, nil
 }

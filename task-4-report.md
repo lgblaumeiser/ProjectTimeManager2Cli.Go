@@ -45,3 +45,35 @@ go vet ./...
 - Refresh discovery still validates the discovery document issuer and requires a token endpoint.
 - The redundant login-status condition was simplified.
 - Legacy Task 4 CLI compatibility tests pass without weakening login-status token-output checks.
+
+## Scope and JWKS hardening follow-up
+
+### RED
+
+Focused regressions were added for:
+
+- refresh responses that omit `offline_access` while retaining `openid` and `ptm:access`;
+- refresh responses missing configured `openid` or `ptm:access`;
+- OIDC discovery resolution of `jwks_uri`;
+- rejection of an absent ID token before claim validation.
+
+The first JWKS/discovery test run failed to compile because discovery did not yet expose `jwks_uri`, and the missing-token test exposed the need for mandatory token presence.
+
+### GREEN
+
+Implemented:
+
+- refresh validation ignores only `offline_access`, while still requiring configured `openid`, `ptm:access`, and other configured access scopes;
+- discovery resolves `jwks_uri` and Login refuses login when no JWKS is available;
+- Login requires an ID token and verifies its RS256 signature with the resolved JWKS RSA key, issuer, audience, expiration, and not-before claims;
+- `JWKSURL` can be loaded from config/environment/flags and is preserved by config overrides.
+
+## Verification
+
+The final verification commands are run after this report update:
+
+```text
+gofmt -w .
+go test ./...
+go vet ./...
+```
