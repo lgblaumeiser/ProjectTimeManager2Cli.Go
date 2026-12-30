@@ -9,7 +9,7 @@ if [[ $# -lt 1 || -z "$1" ]]; then
   exit 1
 fi
 
-TAG_PATTERN='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$'
+TAG_PATTERN='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?$'
 tag="$1"
 backend_image="${2:-}"
 
@@ -24,16 +24,18 @@ import re
 import subprocess
 import sys
 
-TAG_RE = re.compile(r'^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-([0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*))?$')
+TAG_RE = re.compile(r'^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*))?$')
 current = sys.argv[1]
+
 
 def parse(tag):
     match = TAG_RE.fullmatch(tag)
     if not match:
         return None
-    major, minor, patch = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
-    prerelease = match.group(5)
+    major, minor, patch = int(match.group(1)), int(match.group(2)), int(match.group(3))
+    prerelease = match.group(4)[1:] if match.group(4) else None
     return major, minor, patch, prerelease
+
 
 def compare(a, b):
     for left, right in zip(a[:3], b[:3]):
@@ -63,17 +65,23 @@ def compare(a, b):
         return 0
     return -1 if len(left_ids) < len(right_ids) else 1
 
+
+current_parsed = parse(current)
+if current_parsed is None:
+    sys.exit(1)
+
 result = subprocess.run(["git", "tag", "--list"], check=True, capture_output=True, text=True)
-tags = []
+candidates = []
 for tag in result.stdout.splitlines():
     if tag == current:
         continue
     parsed = parse(tag)
-    if parsed is not None:
-        tags.append((tag, parsed))
-tags.sort(key=functools.cmp_to_key(lambda a, b: compare(b[1], a[1])))
-if tags:
-    print(tags[0][0])
+    if parsed is not None and compare(parsed, current_parsed) < 0:
+        candidates.append((tag, parsed))
+
+candidates.sort(key=functools.cmp_to_key(lambda a, b: compare(b[1], a[1])))
+if candidates:
+    print(candidates[0][0])
 PY
 )"
 

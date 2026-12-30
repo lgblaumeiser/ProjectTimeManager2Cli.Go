@@ -117,9 +117,13 @@ if "pattern: ptm-cli-*" not in release_text:
 if "pattern: ptm-cli-*-'" in release_text or 'pattern: ptm-cli-*-' in release_text:
     fail("release.yml download-artifact pattern must not end in a hyphen")
 
-strict_tag_fragment = r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$"
-for name, text in (("release.yml", release_text), ("release-notes.sh", (SCRIPTS / "release-notes.sh").read_text(encoding="utf-8"))):
-    if strict_tag_fragment not in text:
+strict_bash_tag_fragment = r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*)?$"
+strict_python_tag_fragment = r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*))*))?$"
+for name, text, expected_fragment in (
+    ("release.yml", release_text, strict_bash_tag_fragment),
+    ("release-notes.sh", (SCRIPTS / "release-notes.sh").read_text(encoding="utf-8"), strict_python_tag_fragment),
+):
+    if expected_fragment not in text:
         fail(f"{name} missing strict SemVer release-tag regex")
 
 print("workflow syntax checks passed")
