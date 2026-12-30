@@ -107,3 +107,13 @@ func TestRunRejectsConflictingDateShortcuts(t *testing.T) {
 		}
 	}
 }
+
+func TestRunRejectsNegativeWeekValue(t *testing.T) {
+	for _, args := range [][]string{{"lb", "--week", "-1"}, {"lb", "-w", "-1"}} {
+		var stdout, stderr bytes.Buffer
+		code := NewApp("test").Run(args, &stdout, &stderr)
+		if code != ExitUsage {
+			t.Errorf("Run(%v) exit code = %d, want %d; stderr=%q", args, code, ExitUsage, stderr.String())
+		}
+	}
+}

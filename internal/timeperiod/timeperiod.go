@@ -42,7 +42,8 @@ func ResolveMonth(value string, now time.Time) (MonthRange, error) {
 		if err != nil {
 			return MonthRange{}, err
 		}
-		selected := now.AddDate(0, n, 0)
+		currentMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+		selected := currentMonth.AddDate(0, n, 0)
 		start = time.Date(selected.Year(), selected.Month(), 1, 0, 0, 0, 0, now.Location())
 	} else {
 		var err error

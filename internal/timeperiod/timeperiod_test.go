@@ -134,3 +134,16 @@ func TestResolvePeriodAbsoluteAndInvalidEnd(t *testing.T) {
 		t.Fatal("ResolvePeriod() accepted end before start")
 	}
 }
+
+func TestResolveMonthRelativeFromMarch31(t *testing.T) {
+	now := time.Date(2026, time.March, 31, 18, 30, 0, 0, time.UTC)
+	got, err := ResolveMonth("-1", now)
+	if err != nil {
+		t.Fatalf("ResolveMonth() error = %v", err)
+	}
+	wantStart := time.Date(2026, time.February, 1, 0, 0, 0, 0, time.UTC)
+	wantEnd := time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
+	if !got.Start.Equal(wantStart) || !got.End.Equal(wantEnd) {
+		t.Fatalf("ResolveMonth() = [%v, %v), want [%v, %v)", got.Start, got.End, wantStart, wantEnd)
+	}
+}

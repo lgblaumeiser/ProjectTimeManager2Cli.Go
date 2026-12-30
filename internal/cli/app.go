@@ -124,6 +124,10 @@ func equalsDateOption(arg string) bool {
 }
 
 func validDateOptionValue(option, value string) bool {
+	canonical := canonicalDateOption(option)
+	if canonical == "week" && strings.HasPrefix(value, "-") {
+		return false
+	}
 	if strings.HasPrefix(value, "-") {
 		if value == "-0" {
 			return false
