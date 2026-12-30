@@ -22,3 +22,24 @@
 ## Commit
 
 - Task 5 review fixes have been recorded on the feature branch.
+
+## API defensive contract completion — 2026-12-30
+
+### Added
+
+- Added a 403 Forbidden HTTP contract test covering status, typed `HTTPError`, and `getActivities` operation context.
+- Added credential-pattern HTTP response coverage for `access_token`, refresh tokens, JWT, Bearer, Authorization, Cookie/Set-Cookie, and client secrets, plus NUL/CRLF controls.
+- Hardened `sanitizeHTTPErrorMessage` and `SanitizeHTTPError` against bearer, authorization, cookie, token, JWT, and secret patterns and control characters.
+- Completed backup ZIP validation for regular `backup.json` entries and v1 JSON shape with array-valued activities and bookings.
+
+### TDD
+
+- The credential-pattern test first failed for refresh-token, JWT, and client-secret response bodies.
+- The implementation passed the targeted 403 and credential-pattern tests after broadening sensitive-pattern checks.
+- Full-suite backup regressions were also corrected by using valid v1 fixtures and a real symlink mode for the non-regular-entry test.
+
+### Final verification
+
+- `gofmt -w .` — passed.
+- `go test ./...` — passed for all packages.
+- `go vet ./...` — passed with no findings.

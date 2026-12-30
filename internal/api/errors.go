@@ -137,11 +137,8 @@ func sanitizeHTTPErrorMessage(status int, raw string) string {
 		return httpStatusText(status)
 	}
 
-	lower := strings.ToLower(message)
-	for _, sensitive := range []string{"authorization", "bearer ", "access_token", "refresh_token", "set-cookie", "cookie:"} {
-		if strings.Contains(lower, sensitive) {
-			return httpStatusText(status)
-		}
+	if containsSensitiveHTTPErrorPattern(message) {
+		return httpStatusText(status)
 	}
 	return message
 }
@@ -151,6 +148,34 @@ func SanitizeHTTPError(err *HTTPError) {
 	if err == nil {
 		return
 	}
-	err.Message = sanitizeUTF8(sanitizeMessage(err.Message))
-	err.Operation = sanitizeUTF8(sanitizeMessage(err.Operation))
+	if containsSensitiveHTTPErrorPattern(err.Message) || containsControlCharacter(err.Message) {
+		err.Message = httpStatusText(err.StatusCode)
+	} else {
+		err.Message = sanitizeUTF8(sanitizeMessage(err.Message))
+	}
+	if containsSensitiveHTTPErrorPattern(err.Operation) || containsControlCharacter(err.Operation) {
+		err.Operation = ""
+	} else {
+		err.Operation = sanitizeUTF8(sanitizeMessage(err.Operation))
+	}
+}
+
+// containsSensitiveHTTPErrorPattern reports credential-related text that must not cross API boundaries.
+func containsSensitiveHTTPErrorPattern(s string) bool {
+	lower := strings.ToLower(s)
+	for _, sensitive := range []string{"bearer", "authorization", "cookie", "token", "jwt", "secret"} {
+		if strings.Contains(lower, sensitive) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsControlCharacter(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
 }

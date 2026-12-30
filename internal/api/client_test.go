@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -19,6 +20,12 @@ type testTokenProvider struct{}
 
 func (testTokenProvider) AccessToken(context.Context) (string, error) {
 	return "secret-access-token", nil
+}
+
+type failingTokenProvider struct{}
+
+func (failingTokenProvider) AccessToken(context.Context) (string, error) {
+	return "", errors.New("refresh failed")
 }
 
 func TestListActivitiesAndBearerHeader(t *testing.T) {
@@ -132,7 +139,7 @@ func TestRestoreRejectsArchiveOverLimitBeforeRequest(t *testing.T) {
 }
 
 func TestBackupAndRestoreBinary(t *testing.T) {
-	archive := makeBackupZIP(t, map[string]string{"backup.json": `{"activities":[]}`})
+	archive := makeBackupZIP(t, map[string]string{"backup.json": validBackupJSON})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
@@ -385,11 +392,88 @@ func TestHTTPErrorRejectsUnsafeMessages(t *testing.T) {
 	}
 }
 
-type failingTokenProvider struct{}
-
-func (failingTokenProvider) AccessToken(context.Context) (string, error) {
-	return "", errors.New("refresh failed")
+func TestHTTPErrorRejectsCredentialPatterns(t *testing.T) {
+	bodies := []string{
+		"access_token=abc",
+		"refresh token abc",
+		"jwt eyJhbGciOi",
+		"Bearer secret-value",
+		"Authorization: Basic abc",
+		"Cookie: session=abc",
+		"set-cookie: session=abc",
+		"client secret=abc",
+		"safe text\x00hidden",
+		"safe text\r\nhidden",
+	}
+	for _, body := range bodies {
+		t.Run(body, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, body)
+			}))
+			defer server.Close()
+			_, err := NewClient(server.URL, server.Client(), testTokenProvider{}).ListActivities(context.Background())
+			var httpErr *HTTPError
+			if !AsHTTPError(err, &httpErr) {
+				t.Fatalf("error = %T %v", err, err)
+			}
+			if httpErr.Message != "401 Unauthorized" {
+				t.Fatalf("suspected credential response exposed body: %q", httpErr.Message)
+			}
+		})
+	}
 }
+
+func TestBackupJSONAndRegularFileValidation(t *testing.T) {
+	valid := `{"version":1,"activities":[],"bookings":[]}`
+	invalidJSON := []string{
+		`{`,
+		`[]`,
+		`{"version":2,"activities":[],"bookings":[]}`,
+		`{"version":1,"activities":{},"bookings":[]}`,
+		`{"version":1,"activities":[],"bookings":null}`,
+		`{"version":1,"activities":[],"bookings":[]} trailing`,
+	}
+	for name, content := range map[string]string{
+		"malformed":            invalidJSON[0],
+		"not object":           invalidJSON[1],
+		"wrong version":        invalidJSON[2],
+		"activities not array": invalidJSON[3],
+		"bookings not array":   invalidJSON[4],
+		"trailing data":        invalidJSON[5],
+	} {
+		t.Run(name, func(t *testing.T) {
+			archive := makeBackupZIP(t, map[string]string{"backup.json": content})
+			if err := validateBackupZIP(archive, MaxBackupBytes); err == nil {
+				t.Fatalf("invalid backup.json accepted: %s", content)
+			}
+		})
+	}
+
+	if err := validateBackupZIP(makeBackupZIP(t, map[string]string{"backup.json": valid}), MaxBackupBytes); err != nil {
+		t.Fatalf("valid backup.json rejected: %v", err)
+	}
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	header := &zip.FileHeader{Name: "backup.json", Method: zip.Store}
+	header.SetMode(os.ModeSymlink | 0o777)
+	w, err := zw.CreateHeader(header)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(w, valid); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateBackupZIP(buf.Bytes(), MaxBackupBytes); err == nil {
+		t.Fatal("non-regular backup.json accepted")
+	}
+}
+
+const validBackupJSON = `{"version":1,"activities":[],"bookings":[]}`
 
 func TestProviderRefreshFailurePreventsMutations(t *testing.T) {
 	called := false
@@ -399,7 +483,7 @@ func TestProviderRefreshFailurePreventsMutations(t *testing.T) {
 	}))
 	defer server.Close()
 	client := NewClient(server.URL, server.Client(), failingTokenProvider{})
-	validZIP := makeBackupZIP(t, map[string]string{"backup.json": `{}`})
+	validZIP := makeBackupZIP(t, map[string]string{"backup.json": validBackupJSON})
 
 	operations := []func() error{
 		func() error { _, err := client.CreateActivity(context.Background(), NewActivityData{}); return err },
@@ -439,7 +523,7 @@ func TestBackupRequiresValidZIPWithBackupJSON(t *testing.T) {
 		t.Fatal("invalid backup ZIP accepted")
 	}
 
-	valid := makeBackupZIP(t, map[string]string{"backup.json": `{}`})
+	valid := makeBackupZIP(t, map[string]string{"backup.json": validBackupJSON})
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(valid)
 	}))
@@ -474,7 +558,7 @@ func TestRestoreValidatesZIPBeforeUpload(t *testing.T) {
 		t.Fatal("invalid restore archive reached server")
 	}
 
-	valid := makeBackupZIP(t, map[string]string{"backup.json": `{}`})
+	valid := makeBackupZIP(t, map[string]string{"backup.json": validBackupJSON})
 	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil || !bytes.Equal(body, valid) {
@@ -484,5 +568,28 @@ func TestRestoreValidatesZIPBeforeUpload(t *testing.T) {
 	})
 	if err := client.Restore(context.Background(), valid); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestForbiddenContract(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, "forbidden")
+	}))
+	defer server.Close()
+
+	_, err := NewClient(server.URL, server.Client(), testTokenProvider{}).ListActivities(context.Background())
+	var httpErr *HTTPError
+	if !AsHTTPError(err, &httpErr) {
+		t.Fatalf("error = %T %v", err, err)
+	}
+	if httpErr.StatusCode != http.StatusForbidden {
+		t.Fatalf("status code = %d", httpErr.StatusCode)
+	}
+	if httpErr.Message != "403 Forbidden" && httpErr.Message != "forbidden" {
+		t.Fatalf("403 message = %q", httpErr.Message)
+	}
+	if httpErr.Operation != "getActivities" {
+		t.Fatalf("operation = %q", httpErr.Operation)
 	}
 }

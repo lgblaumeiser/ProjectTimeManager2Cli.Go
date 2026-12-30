@@ -446,8 +446,8 @@ func validateBackupZIP(payload []byte, limit int64) error {
 		return fmt.Errorf("backup ZIP must contain exactly one backup.json entry")
 	}
 	entry := reader.File[0]
-	if entry.Name != "backup.json" || entry.FileInfo().IsDir() {
-		return fmt.Errorf("backup ZIP must contain exactly one backup.json entry")
+	if entry.Name != "backup.json" || !entry.Mode().IsRegular() {
+		return fmt.Errorf("backup ZIP must contain exactly one regular backup.json entry")
 	}
 	if entry.UncompressedSize64 > uint64(limit) {
 		return fmt.Errorf("backup.json exceeds configured limit")
@@ -466,6 +466,39 @@ func validateBackupZIP(payload []byte, limit int64) error {
 	}
 	if int64(len(data)) > limit {
 		return fmt.Errorf("backup.json exceeds configured limit")
+	}
+
+	var document struct {
+		Version    int             `json:"version"`
+		Activities json.RawMessage `json:"activities"`
+		Bookings   json.RawMessage `json:"bookings"`
+	}
+	if err := json.Unmarshal(data, &document); err != nil {
+		return fmt.Errorf("invalid backup.json: %w", err)
+	}
+	if document.Version != 1 || len(document.Activities) == 0 || len(document.Bookings) == 0 {
+		return fmt.Errorf("invalid backup.json structure")
+	}
+	if err := validateJSONArray(document.Activities); err != nil {
+		return fmt.Errorf("invalid backup.json activities: %w", err)
+	}
+	if err := validateJSONArray(document.Bookings); err != nil {
+		return fmt.Errorf("invalid backup.json bookings: %w", err)
+	}
+	return nil
+}
+
+func validateJSONArray(raw json.RawMessage) error {
+	var values []json.RawMessage
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return fmt.Errorf("expected JSON array")
+	}
+	if err := json.Unmarshal(trimmed, &values); err != nil {
+		return err
+	}
+	if values == nil {
+		return fmt.Errorf("expected JSON array")
 	}
 	return nil
 }
