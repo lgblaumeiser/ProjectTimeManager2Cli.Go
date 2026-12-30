@@ -1,0 +1,73 @@
+# SPDX-FileCopyrightText: 2026 Project Time Manager contributors
+# SPDX-License-Identifier: MIT
+
+services:
+  ptm:
+    image: ${PTM_BACKEND_IMAGE:?Set PTM_BACKEND_IMAGE}
+    restart: unless-stopped
+    read_only: true
+    environment:
+      PTM_LISTEN_ADDR: 0.0.0.0:8080
+      PTM_DATABASE: /data/ptm.db
+      PTM_ISSUER: ${APP_URL:-http://localhost:1411}
+      PTM_JWKS_URL: https://jwks-proxy:8443/.well-known/jwks.json
+      SSL_CERT_FILE: /run/secrets/jwks_ca
+      PTM_AUDIENCE: ${PTM_AUDIENCE:-ptm-api}
+      PTM_SCOPE: ${PTM_SCOPE:-ptm:access}
+      PTM_USER_CLAIM: principal_type
+      PTM_USER_CLAIM_VALUE: user
+      PTM_JWT_ALGORITHM: RS256
+    volumes:
+      - ${PTM_HOME}/backend-data:/data
+    secrets:
+      - jwks_ca
+    ports:
+      - "127.0.0.1:8080:8080"
+    networks:
+      - backend
+
+  pocket-id:
+    image: ghcr.io/pocket-id/pocket-id:v3.5.0
+    restart: unless-stopped
+    environment:
+      APP_URL: ${APP_URL:-http://localhost:1411}
+      ENCRYPTION_KEY_FILE: /run/secrets/pocket_id_key
+    secrets:
+      - pocket_id_key
+    volumes:
+      - ${PTM_HOME}/pocket-id-data:/app/data
+      - ${PTM_HOME}/pocket-id-cache:/app/cache
+    ports:
+      - "127.0.0.1:1411:1411"
+    networks:
+      - identity
+      - provider-access
+
+  jwks-proxy:
+    image: nginx:1.29.5-alpine
+    restart: unless-stopped
+    entrypoint: [nginx, -g, "daemon off;"]
+    volumes:
+      - ${PTM_HOME}/jwks-nginx.conf:/etc/nginx/nginx.conf:ro
+    secrets:
+      - jwks_cert
+      - jwks_key
+    networks:
+      - backend
+      - identity
+
+networks:
+  backend:
+  identity:
+    internal: true
+  provider-access:
+
+secrets:
+  pocket_id_key:
+    file: ${PTM_HOME}/pocket-id-key
+  jwks_ca:
+    file: ${PTM_HOME}/jwks-ca.crt
+  jwks_cert:
+    file: ${PTM_HOME}/jwks-server.crt
+  jwks_key:
+    file: ${PTM_HOME}/jwks-server.key

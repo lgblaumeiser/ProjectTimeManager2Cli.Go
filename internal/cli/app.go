@@ -18,11 +18,13 @@ import (
 	"github.com/lgblaumeiser/ProjectTimeManager2Cli.Go/internal/api"
 	"github.com/lgblaumeiser/ProjectTimeManager2Cli.Go/internal/auth"
 	"github.com/lgblaumeiser/ProjectTimeManager2Cli.Go/internal/config"
+	appdocker "github.com/lgblaumeiser/ProjectTimeManager2Cli.Go/internal/docker"
 )
 
 type App struct {
-	version   string
-	apiClient *api.Client
+	version          string
+	apiClient        *api.Client
+	backendCommander appdocker.Commander
 }
 
 func NewApp(version string) *App {
@@ -347,6 +349,17 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 		return ExitSuccess
 	}
 
+	if filtered[0] == "backend" {
+		commander := a.backendCommander
+		var readyProbe func(context.Context, string) error
+		if commander == nil {
+			commander = appdocker.NewCommand()
+		} else {
+			readyProbe = func(context.Context, string) error { return nil }
+		}
+		return runBackendCommand(filtered, configPath, apiURL, commander, readyProbe, stdout, stderr)
+	}
+
 	if filtered[0] == "status" {
 		if len(filtered) != 1 {
 			fmt.Fprintln(stderr, "error: status accepts no arguments")
@@ -465,6 +478,7 @@ func writeGlobalHelp(w io.Writer, version string) {
 	fmt.Fprintln(w, "  login             authorize with Pocket ID")
 	fmt.Fprintln(w, "  login status      show local credential status")
 	fmt.Fprintln(w, "  logout            delete local credentials")
+	fmt.Fprintln(w, "  backend start|stop|status|logs  manage the local backend stack")
 	fmt.Fprintln(w, "\nGlobal options:")
 	fmt.Fprintln(w, "  -h, --help        show help")
 	fmt.Fprintln(w, "  --format table|json  select output format")

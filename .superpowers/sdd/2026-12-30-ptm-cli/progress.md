@@ -31,7 +31,7 @@
 - [x] Task 5: HTTP API client and typed response handling
 - [x] Task 6: Activities, bookings and legacy command handlers
 - [x] Task 7: Analysis, backup, restore and licenses commands
-- [ ] Task 8: Docker and complete local backend lifecycle
+- [x] Task 8: Docker and complete local backend lifecycle
 - [ ] Task 9: Documentation and manual acceptance
 - [ ] Task 10: GitHub Actions push and release workflows
 - [ ] Task 11: Final branch verification
@@ -56,3 +56,9 @@
   - `go test ./internal/api -run TestBackupJSONFullRestoreValidation` — passed.
   - `go test ./internal/api ./internal/cli` — passed.
   - `go vet ./internal/api ./internal/cli` — passed.
+
+## Task 8 completion
+
+- [x] Task 8: Docker and complete local backend lifecycle
+- Added Docker/Compose lifecycle, complete stack Compose template, backend CLI commands, fake-commander coverage and no-secret error handling.
+- Verification: `go test ./...` passed; `go vet ./...` passed.
