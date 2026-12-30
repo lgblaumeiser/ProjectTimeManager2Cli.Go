@@ -70,6 +70,7 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 		if len(filtered) == 1 {
 			return 0
 		}
+		seen := make(map[string]bool)
 		for i := 1; i < len(filtered); i++ {
 			arg := filtered[i]
 			if arg == "-h" || arg == "--help" {
@@ -77,7 +78,7 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 				return ExitSuccess
 			}
 			if equalsDateOption(arg) {
-				fmt.Fprintf(stderr, "error: date options require separate option and value syntax (for example --day -1)\n")
+				fmt.Fprintln(stderr, "error: date options require separate option and value syntax (for example --day -1)")
 				return ExitUsage
 			}
 			if dateOptions[arg] {
@@ -88,6 +89,18 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 				value := filtered[i+1]
 				if !validDateOptionValue(arg, value) {
 					fmt.Fprintf(stderr, "error: invalid value %q for %s\n", value, arg)
+					return ExitUsage
+				}
+
+				canonical := canonicalDateOption(arg)
+				if seen[canonical] {
+					fmt.Fprintf(stderr, "error: conflicting or duplicate date option %s\n", arg)
+					return ExitUsage
+				}
+				seen[canonical] = true
+
+				if hasConflictingDateShortcuts(seen) {
+					fmt.Fprintln(stderr, "error: --month, --day and --week are mutually exclusive and cannot be combined with --period-start or --period-end")
 					return ExitUsage
 				}
 				i++
@@ -112,16 +125,52 @@ func equalsDateOption(arg string) bool {
 
 func validDateOptionValue(option, value string) bool {
 	if strings.HasPrefix(value, "-") {
+		if value == "-0" {
+			return false
+		}
 		n, err := strconv.Atoi(value)
 		return err == nil && n < 0
 	}
 	if option == "--month" || option == "-m" {
 		if _, err := time.Parse("2006-01", value); err == nil {
-			return true
+			return len(value) == len("2006-01")
 		}
 		return false
 	}
 	if _, err := time.Parse("2006-01-02", value); err == nil {
+		return len(value) == len("2006-01-02")
+	}
+	return false
+}
+
+func canonicalDateOption(option string) string {
+	switch option {
+	case "--day", "-d":
+		return "day"
+	case "--month", "-m":
+		return "month"
+	case "--period-start", "-s":
+		return "period-start"
+	case "--period-end", "-e":
+		return "period-end"
+	case "--week", "-w":
+		return "week"
+	default:
+		return option
+	}
+}
+
+func hasConflictingDateShortcuts(seen map[string]bool) bool {
+	selectorCount := 0
+	for _, name := range []string{"day", "month", "week"} {
+		if seen[name] {
+			selectorCount++
+		}
+	}
+	if selectorCount > 1 {
+		return true
+	}
+	if selectorCount == 1 && (seen["period-start"] || seen["period-end"]) {
 		return true
 	}
 	return false
