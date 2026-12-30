@@ -370,6 +370,43 @@ func TestNotFoundContract(t *testing.T) {
 	}
 }
 
+func TestSanitizeHTTPErrorBoundsLength(t *testing.T) {
+	err := &HTTPError{
+		StatusCode: http.StatusBadRequest,
+		Message:    strings.Repeat("x", 2048),
+		Operation:  strings.Repeat("y", 2048),
+	}
+	SanitizeHTTPError(err)
+	if len(err.Message) > 1024 {
+		t.Fatalf("sanitized HTTPError message length = %d", len(err.Message))
+	}
+	if len(err.Operation) > 1024 {
+		t.Fatalf("sanitized HTTPError operation length = %d", len(err.Operation))
+	}
+}
+
+func TestSanitizeHTTPErrorSecretPatterns(t *testing.T) {
+	patterns := []string{
+		"password=abc",
+		"api_key=abc",
+		"apikey=abc",
+		"private_key=abc",
+		"credentials=abc",
+		"client_secret=abc",
+		"access_token=abc",
+		"refresh_token=abc",
+	}
+	for _, pattern := range patterns {
+		t.Run(pattern, func(t *testing.T) {
+			err := &HTTPError{StatusCode: http.StatusUnauthorized, Message: pattern, Operation: "getActivities"}
+			SanitizeHTTPError(err)
+			if err.Message != "401 Unauthorized" {
+				t.Fatalf("sensitive HTTPError message exposed: %q", err.Message)
+			}
+		})
+	}
+}
+
 func TestHTTPErrorRejectsUnsafeMessages(t *testing.T) {
 	bodies := []string{"", "  ", "invalid\r\nAuthorization: Bearer secret", "Authorization: Bearer secret", strings.Repeat("x", int(MaxTextBytes)+1)}
 	for _, body := range bodies {
@@ -402,6 +439,13 @@ func TestHTTPErrorRejectsCredentialPatterns(t *testing.T) {
 		"Cookie: session=abc",
 		"set-cookie: session=abc",
 		"client secret=abc",
+		"password=abc",
+		"api_key=abc",
+		"apikey=abc",
+		"private_key=abc",
+		"credentials=abc",
+		"client_secret=abc",
+		"refresh_token=abc",
 		"safe text\x00hidden",
 		"safe text\r\nhidden",
 	}
@@ -591,5 +635,33 @@ func TestForbiddenContract(t *testing.T) {
 	}
 	if httpErr.Operation != "getActivities" {
 		t.Fatalf("operation = %q", httpErr.Operation)
+	}
+}
+
+func TestBackupJSONElementsValidation(t *testing.T) {
+	validElements := `{"version":1,"activities":[{"id":7,"projectName":"PTM","activityName":"Coding","projectId":"P","activityId":"A","hidden":false}],"bookings":[{"id":9,"bookingday":"2026-12-30","starttime":"09:00","activity":7}]}`
+	invalidElements := map[string]string{
+		"activity missing id":            `{"version":1,"activities":[{"projectName":"PTM","activityName":"Coding","projectId":"P","activityId":"A","hidden":false}],"bookings":[]}`,
+		"activity missing project name":  `{"version":1,"activities":[{"id":7,"activityName":"Coding","projectId":"P","activityId":"A","hidden":false}],"bookings":[]}`,
+		"activity missing activity name": `{"version":1,"activities":[{"id":7,"projectName":"PTM","projectId":"P","activityId":"A","hidden":false}],"bookings":[]}`,
+		"activity missing project id":    `{"version":1,"activities":[{"id":7,"projectName":"PTM","activityName":"Coding","activityId":"A","hidden":false}],"bookings":[]}`,
+		"activity missing activity id":   `{"version":1,"activities":[{"id":7,"projectName":"PTM","activityName":"Coding","projectId":"P","hidden":false}],"bookings":[]}`,
+		"activity missing hidden":        `{"version":1,"activities":[{"id":7,"projectName":"PTM","activityName":"Coding","projectId":"P","activityId":"A"}],"bookings":[]}`,
+		"booking missing id":             `{"version":1,"activities":[{"id":7,"projectName":"PTM","activityName":"Coding","projectId":"P","activityId":"A","hidden":false}],"bookings":[{"bookingday":"2026-12-30","starttime":"09:00","activity":7}]}`,
+		"booking missing day":            `{"version":1,"activities":[{"id":7,"projectName":"PTM","activityName":"Coding","projectId":"P","activityId":"A","hidden":false}],"bookings":[{"id":9,"starttime":"09:00","activity":7}]}`,
+		"booking missing start":          `{"version":1,"activities":[{"id":7,"projectName":"PTM","activityName":"Coding","projectId":"P","activityId":"A","hidden":false}],"bookings":[{"id":9,"bookingday":"2026-12-30","activity":7}]}`,
+		"booking missing activity":       `{"version":1,"activities":[{"id":7,"projectName":"PTM","activityName":"Coding","projectId":"P","activityId":"A","hidden":false}],"bookings":[{"id":9,"bookingday":"2026-12-30","starttime":"09:00"}]}`,
+		"booking unknown activity":       `{"version":1,"activities":[{"id":7,"projectName":"PTM","activityName":"Coding","projectId":"P","activityId":"A","hidden":false}],"bookings":[{"id":9,"bookingday":"2026-12-30","starttime":"09:00","activity":8}]}`,
+	}
+	for name, content := range invalidElements {
+		t.Run(name, func(t *testing.T) {
+			archive := makeBackupZIP(t, map[string]string{"backup.json": content})
+			if err := validateBackupZIP(archive, MaxBackupBytes); err == nil {
+				t.Fatalf("invalid backup element accepted: %s", content)
+			}
+		})
+	}
+	if err := validateBackupZIP(makeBackupZIP(t, map[string]string{"backup.json": validElements}), MaxBackupBytes); err != nil {
+		t.Fatalf("valid typed backup.json rejected: %v", err)
 	}
 }

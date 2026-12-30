@@ -468,37 +468,54 @@ func validateBackupZIP(payload []byte, limit int64) error {
 		return fmt.Errorf("backup.json exceeds configured limit")
 	}
 
-	var document struct {
-		Version    int             `json:"version"`
-		Activities json.RawMessage `json:"activities"`
-		Bookings   json.RawMessage `json:"bookings"`
+	type backupActivity struct {
+		ID           *int64  `json:"id"`
+		ProjectName  *string `json:"projectName"`
+		ActivityName *string `json:"activityName"`
+		ProjectID    *string `json:"projectId"`
+		ActivityID   *string `json:"activityId"`
+		Hidden       *bool   `json:"hidden"`
 	}
+	type backupBooking struct {
+		ID         *int64  `json:"id"`
+		Bookingday *string `json:"bookingday"`
+		Starttime  *string `json:"starttime"`
+		Activity   *int64  `json:"activity"`
+	}
+	type backupDocument struct {
+		Version    *int             `json:"version"`
+		Activities []backupActivity `json:"activities"`
+		Bookings   []backupBooking  `json:"bookings"`
+	}
+
+	var document backupDocument
 	if err := json.Unmarshal(data, &document); err != nil {
 		return fmt.Errorf("invalid backup.json: %w", err)
 	}
-	if document.Version != 1 || len(document.Activities) == 0 || len(document.Bookings) == 0 {
+	if document.Version == nil || *document.Version != 1 {
 		return fmt.Errorf("invalid backup.json structure")
 	}
-	if err := validateJSONArray(document.Activities); err != nil {
-		return fmt.Errorf("invalid backup.json activities: %w", err)
+	if document.Activities == nil {
+		return fmt.Errorf("invalid backup.json activities: expected JSON array")
 	}
-	if err := validateJSONArray(document.Bookings); err != nil {
-		return fmt.Errorf("invalid backup.json bookings: %w", err)
+	if document.Bookings == nil {
+		return fmt.Errorf("invalid backup.json bookings: expected JSON array")
 	}
-	return nil
-}
 
-func validateJSONArray(raw json.RawMessage) error {
-	var values []json.RawMessage
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] != '[' {
-		return fmt.Errorf("expected JSON array")
+	activityIDs := make(map[int64]struct{}, len(document.Activities))
+	for i, activity := range document.Activities {
+		if activity.ID == nil || activity.ProjectName == nil || activity.ActivityName == nil || activity.ProjectID == nil || activity.ActivityID == nil || activity.Hidden == nil {
+			return fmt.Errorf("invalid backup.json activity element %d: missing required fields", i)
+		}
+		activityIDs[*activity.ID] = struct{}{}
 	}
-	if err := json.Unmarshal(trimmed, &values); err != nil {
-		return err
-	}
-	if values == nil {
-		return fmt.Errorf("expected JSON array")
+	for i, booking := range document.Bookings {
+		if booking.ID == nil || booking.Bookingday == nil || booking.Starttime == nil || booking.Activity == nil {
+			return fmt.Errorf("invalid backup.json booking element %d: missing required fields", i)
+		}
+		if _, ok := activityIDs[*booking.Activity]; !ok {
+			return fmt.Errorf("invalid backup.json booking element %d: activity reference %d not found", i, *booking.Activity)
+		}
 	}
 	return nil
 }
