@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/lgblaumeiser/ProjectTimeManager2Cli.Go/internal/api"
 	"github.com/lgblaumeiser/ProjectTimeManager2Cli.Go/internal/auth"
 	"github.com/lgblaumeiser/ProjectTimeManager2Cli.Go/internal/config"
 )
@@ -37,11 +39,21 @@ var dateOptions = map[string]bool{
 func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 	format := "table"
 	configPath := ""
+	apiURL := ""
 	filtered := make([]string, 0, len(args))
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
+		case arg == "--api-url":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "error: --api-url requires a URL")
+				return ExitUsage
+			}
+			apiURL = args[i+1]
+			i++
+		case strings.HasPrefix(arg, "--api-url="):
+			apiURL = strings.TrimPrefix(arg, "--api-url=")
 		case arg == "--config":
 			if i+1 >= len(args) {
 				fmt.Fprintln(stderr, "error: --config requires a path")
@@ -133,6 +145,70 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 			return ExitAuth
 		}
 		return ExitSuccess
+	}
+
+	if isActivityCommand(filtered[0]) || isBookingCommand(filtered[0]) {
+		for i := 1; i < len(filtered); i++ {
+			arg := filtered[i]
+			if equalsDateOption(arg) {
+				fmt.Fprintln(stderr, "error: date options require separate option and value syntax (for example --day -1)")
+				return ExitUsage
+			}
+		}
+
+		if isBookingCommand(filtered[0]) {
+			seen := make(map[string]bool)
+			for i := 1; i < len(filtered); i++ {
+				arg := filtered[i]
+				if arg == "-h" || arg == "--help" {
+					return runBookingCommand(filtered, format, stdout, stderr, nil)
+				}
+				if dateOptions[arg] {
+					if i+1 >= len(filtered) {
+						fmt.Fprintf(stderr, "error: %s requires a value\n", arg)
+						return ExitUsage
+					}
+					value := filtered[i+1]
+					if !validDateOptionValue(arg, value) {
+						fmt.Fprintf(stderr, "error: invalid value %q for %s\n", value, arg)
+						return ExitUsage
+					}
+					canonical := canonicalDateOption(arg)
+					if seen[canonical] {
+						fmt.Fprintf(stderr, "error: conflicting or duplicate date option %s\n", arg)
+						return ExitUsage
+					}
+					seen[canonical] = true
+					if hasConflictingDateShortcuts(seen) {
+						fmt.Fprintln(stderr, "error: --month, --day and --week are mutually exclusive and cannot be combined with --period-start or --period-end")
+						return ExitUsage
+					}
+					i++
+				}
+			}
+		}
+
+		for i := 1; i < len(filtered); i++ {
+			if filtered[i] == "-h" || filtered[i] == "--help" {
+				if isActivityCommand(filtered[0]) {
+					return runActivityCommand(filtered, format, stdout, stderr, nil)
+				}
+				return runBookingCommand(filtered, format, stdout, stderr, nil)
+			}
+		}
+
+		if !a.resolveProtectedCredentials(configPath, stderr) {
+			return ExitAuth
+		}
+		client, err := newTask6APIClient(configPath, apiURL)
+		if err != nil {
+			fmt.Fprintln(stderr, "error: unable to load API configuration")
+			return ExitOperational
+		}
+		if isActivityCommand(filtered[0]) {
+			return runActivityCommand(filtered, format, stdout, stderr, client)
+		}
+		return runBookingCommand(filtered, format, stdout, stderr, client)
 	}
 
 	if filtered[0] == "login" {
@@ -287,7 +363,14 @@ func writeGlobalHelp(w io.Writer, version string) {
 	fmt.Fprintln(w, "  ptm [--format table|json] <command> [options]")
 	fmt.Fprintln(w, "  ptm -h | --help")
 	fmt.Fprintln(w, "\nCommands:")
-	fmt.Fprintln(w, "  lb                list bookings")
+	fmt.Fprintln(w, "  aa, add_activity       add an activity")
+	fmt.Fprintln(w, "  ca, change_activity    change an activity")
+	fmt.Fprintln(w, "  la, list_activities    list activities")
+	fmt.Fprintln(w, "  ab, add_booking        add a booking")
+	fmt.Fprintln(w, "  db, delete_booking     delete a booking")
+	fmt.Fprintln(w, "  cb, change_booking     change a booking")
+	fmt.Fprintln(w, "  br, add_break          add a break")
+	fmt.Fprintln(w, "  lb, list_bookings      list bookings")
 	fmt.Fprintln(w, "  login             authorize with Pocket ID")
 	fmt.Fprintln(w, "  login status      show local credential status")
 	fmt.Fprintln(w, "  logout            delete local credentials")
@@ -353,4 +436,23 @@ func (a *App) resolveProtectedCredentials(configPath string, stderr io.Writer) b
 		}
 	}
 	return true
+}
+
+func newTask6APIClient(configPath, apiURL string) (*api.Client, error) {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return nil, err
+	}
+	if apiURL != "" {
+		cfg, err = cfg.Override(config.Config{APIURL: apiURL})
+		if err != nil {
+			return nil, err
+		}
+	}
+	credentials, err := auth.LoadCredentials(defaultCredentialsPath())
+	if err != nil {
+		return nil, err
+	}
+	provider := api.StaticTokenProvider(credentials.AccessToken)
+	return api.NewClient(cfg.APIURL, &http.Client{Timeout: api.RequestTimeout}, provider), nil
 }
