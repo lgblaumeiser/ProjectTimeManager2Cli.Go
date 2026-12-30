@@ -21,11 +21,11 @@ func TestSaveAndLoadCredentials(t *testing.T) {
 		RefreshExpiry: time.Unix(1893456000, 0).UTC(), Scopes: []string{"openid", "ptm:access"},
 	}
 	if err := SaveCredentials(path, want); err != nil {
-		t.Fatalf("SaveCredentials() error = %v", err)
+		t.Fatal("SaveCredentials() failed")
 	}
 	got, err := LoadCredentials(path)
 	if err != nil {
-		t.Fatalf("LoadCredentials() error = %v", err)
+		t.Fatal("LoadCredentials() failed")
 	}
 	if got.Issuer != want.Issuer {
 		t.Error("issuer changed")
@@ -48,12 +48,12 @@ func TestSaveAndLoadCredentials(t *testing.T) {
 
 	if runtime.GOOS != "windows" {
 		if info, err := os.Stat(path); err != nil {
-			t.Fatal(err)
+			t.Fatal("credential file stat failed")
 		} else if info.Mode().Perm() != 0600 {
 			t.Errorf("credential permissions = %o, want 600", info.Mode().Perm())
 		}
 		if info, err := os.Stat(dir); err != nil {
-			t.Fatal(err)
+			t.Fatal("credential directory stat failed")
 		} else if info.Mode().Perm() != 0700 {
 			t.Errorf("directory permissions = %o, want 700", info.Mode().Perm())
 		}
@@ -63,14 +63,14 @@ func TestSaveAndLoadCredentials(t *testing.T) {
 func TestSaveCredentialsAtomicallyReplaces(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "credentials.json")
 	if err := SaveCredentials(path, Credentials{AccessToken: "first", RefreshToken: "one"}); err != nil {
-		t.Fatal(err)
+		t.Fatal("initial credential save failed")
 	}
 	if err := SaveCredentials(path, Credentials{AccessToken: "second", RefreshToken: "two"}); err != nil {
-		t.Fatal(err)
+		t.Fatal("replacement credential save failed")
 	}
 	got, err := LoadCredentials(path)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal("credential load failed")
 	}
 	if got.AccessToken != "second" {
 		t.Error("replacement access token changed")
@@ -83,16 +83,16 @@ func TestSaveCredentialsAtomicallyReplaces(t *testing.T) {
 func TestDeleteCredentialsRemovesFileAndMissingIsOK(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "credentials.json")
 	if err := SaveCredentials(path, Credentials{AccessToken: "logout-secret"}); err != nil {
-		t.Fatal(err)
+		t.Fatal("credential save for logout failed")
 	}
 	if err := DeleteCredentials(path); err != nil {
-		t.Fatalf("DeleteCredentials() error = %v", err)
+		t.Fatal("DeleteCredentials() failed")
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("credential file remains after logout: %v", err)
+		t.Fatal("credential file remains after logout")
 	}
 	if err := DeleteCredentials(path); err != nil {
-		t.Fatalf("repeated DeleteCredentials() error = %v", err)
+		t.Fatal("repeated DeleteCredentials() failed")
 	}
 }
 
@@ -107,19 +107,19 @@ func TestCredentialErrorsNeverIncludeTokenValues(t *testing.T) {
 			return
 		}
 		if strings.Contains(err.Error(), secret) {
-			t.Fatalf("error exposed token: %v", err)
+			t.Fatal("credential error exposed token")
 		}
 	}
 
 	bad := filepath.Join(t.TempDir(), "bad.json")
 	if err := os.WriteFile(bad, []byte("{\"access_token\":\"never-print-this-token\" trailing"), 0600); err != nil {
-		t.Fatal(err)
+		t.Fatal("malformed credential fixture write failed")
 	}
 	_, err := LoadCredentials(bad)
 	if err == nil {
 		t.Fatal("malformed credentials accepted")
 	}
 	if strings.Contains(err.Error(), "never-print-this-token") {
-		t.Fatalf("error exposed token: %v", err)
+		t.Fatal("credential parse error exposed token")
 	}
 }

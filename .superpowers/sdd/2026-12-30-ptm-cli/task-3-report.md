@@ -66,3 +66,24 @@ Completed and committed.
 - Full suite: `go test ./...` passed with 0 failures.
 - Static analysis: `go vet ./...` exited successfully with no findings.
 - Formatting: `gofmt -w internal/config/config.go internal/config/config_test.go internal/auth/credentials_test.go` completed.
+
+## Follow-up fix: complete credential test output sanitization
+
+### Root cause
+
+- Several assertions in `internal/auth/credentials_test.go` still passed `err` or other dynamic values to `t.Fatal`, `t.Fatalf`, or `t.Errorf`.
+- The token-safety test itself formatted unexpected `err` values and could expose token-bearing details if an implementation regressed.
+
+### Fix
+
+- Replaced dynamic credential-test failures with fixed diagnostic strings.
+- Replaced both token-safety `t.Fatalf` calls that formatted `err` with fixed `t.Fatal` messages.
+- Replaced remaining `t.Fatal(err)` calls in the credential test file with fixed operation-specific messages.
+- Kept assertions that report only non-secret fields such as permissions and scope counts.
+
+### Verification evidence
+
+- `gofmt -w internal/auth/credentials_test.go` completed.
+- `go test ./...` passed with 0 failures.
+- `go vet ./...` exited successfully with no findings.
+- The credential test file now contains no `t.Fatalf` or `t.Errorf` call that prints an error or token-bearing struct/value.
