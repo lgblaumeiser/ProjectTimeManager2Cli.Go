@@ -1,0 +1,15 @@
+Generiere ein CLI welches die Funktionen der ptm-api.yaml OpenAPI Spec zur Verfügung steht.
+
+Implementierungstechnik ist Go
+
+Zielrepository ist ProjectTimeManagerCli.Go
+
+Ein entsprechender Client ist hier zu finden: https://github.com/lgblaumeiser/ProjectTimeManager/tree/master/codebase/ptm_cli
+
+Reimplementiere die Funktionen, die für das neue API Sinn ergeben wie in dem Beispiel.
+
+Zusätzlich soll eine Funktion eingebaut werden, die es erlaubt, das Backend aus dem Repository ProjectTimeManager2.Go zu starten. Deren Logs und die Volumes sollen in DAteien in einem .ptm Verzeichnis des Home-Verzeichnis des Nutzers abgelegt werden.
+
+Implementiere eine Anmeldemöglichkeit, mit der ein Nutzer sich ein Token und ein RefreshToken von dem Authentifizierungsservice zu holen.
+
+Ausgaben sollen auf der Kommandozeile erfolgen, die Ausgabe soll sinnvoll aufbereitet werden, Fehler sollen in einer verständlichen Ausgabe erfolgen.
