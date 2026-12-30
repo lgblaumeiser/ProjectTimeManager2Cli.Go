@@ -97,8 +97,8 @@ Legacy commands are the primary interface. Resource-first and verb-first aliases
 
 The CLI exposes these API operations directly:
 
-- activities: list, get, create, patch and delete;
-- bookings: list by day/range, get, create, patch, delete and add break;
+- activities: list, create, patch and delete;
+- bookings: list by day/range, create, patch, delete and add break;
 - analyses: `hours`, `activities` and `projects` for a start and optional exclusive end date;
 - backup: download a ZIP archive;
 - restore: upload a ZIP archive;
@@ -194,7 +194,8 @@ A release cannot publish untested binaries. All build artifacts use the CLI vers
 
 The implementation is accepted when:
 
-- Every operation in `ptm-api.yaml` is reachable through a documented command.
+- All CLI operations defined by this specification are documented and reachable through a command.
+- The OpenAPI `GET /activities/{activityId}` and `GET /bookings/{bookingId}` operations are intentionally not exposed as CLI commands.
 - Legacy names and abbreviations invoke exactly the corresponding API implementation.
 - Browser login obtains and refreshes an access token and stores no secret in logs.
 - Logout removes local credentials.
@@ -213,12 +214,9 @@ The implementation is accepted when:
 
 ## Command interface additions
 
-Direct API coverage includes symmetric get commands for the reference-API resources:
+Direct API coverage does not add separate get commands for individual activity or booking IDs. The existing activity and booking list, mutation and delete commands cover the required CLI operations; individual resource reads remain an HTTP API capability but are not exposed as CLI commands.
 
-- `get_activity <activity-id>`
-- `get_booking <booking-id>`
-
-These get commands are additive and do not replace the legacy list and mutation commands. `login status` is a read-only command that reports whether credentials exist, whether the access token is currently usable, and whether a refresh token is configured, without printing token values.
+`login status` is a read-only command that reports whether credentials exist, whether the access token is currently usable, and whether a refresh token is configured, without printing token values.
 
 `backend logs` supports `-f`/`--follow`; without it, it prints a bounded recent snapshot. Configuration precedence is command-line flags, environment variables, `~/.ptm/config.yaml`, then built-in defaults.
 
