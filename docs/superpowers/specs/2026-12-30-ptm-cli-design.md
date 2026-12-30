@@ -229,3 +229,32 @@ Docker lifecycle commands accept a `--compose-file` override. The default stack 
 JSON output represents mutated resources as the same JSON object returned by the API. A 204 operation produces `null` on stdout and an optional success line on stderr. Tables remain the default. Backup requires `-o`/`--output`; restore requires a local ZIP path and `--force` in non-interactive mode.
 
 Release artifact names use `ptm-cli-<version>-<goos>-<goarch>.tar.gz` for Linux and macOS. Checksums use the same base name with a `.sha256` suffix.
+
+## Relative days and months
+
+Date and period command-line options accept either an absolute ISO value or a relative integer:
+
+- `-d`/`--day` accepts `YYYY-MM-DD` or a negative integer representing days relative to the local current date. For example, `--day -1` selects yesterday and `--day -7` selects seven days ago.
+- `-m`/`--month` accepts `YYYY-MM` or a negative integer representing months relative to the local current month. It is available only for analysis commands. For example, `--month -1` selects the previous calendar month.
+- `-s`/`--period-start` accepts `YYYY-MM-DD` or a negative integer representing a day relative to the local current date.
+- `-e`/`--period-end` accepts `YYYY-MM-DD` or a negative integer representing a day relative to the local current date. It remains an exclusive API end date.
+
+Option and value are separate arguments; `--day -1` is valid, while `--day=-1` is not supported.
+
+When `--month` is used, the CLI resolves the first day of the selected month as `startdate` and the first day of the following month as exclusive `enddate`. The CLI sends only absolute `YYYY-MM-DD` values to the API. A date selection is resolved once for a command invocation and must not change while the command is running.
+
+Relative day options resolve `--day -1`, `--period-start -1` and `--period-end -1` consistently against the same command-local current date. Relative month options resolve `--month -1` to the first day of the previous month and the exclusive first day of the current month. Zero, positive integers and `--option=value` syntax are rejected with exit code `2` and a usage hint.
+
+Negative integers are strictly negative. Positive integers and zero are invalid for relative date and month options. Absolute date strings must be valid calendar dates. Absolute month strings must be valid `YYYY-MM` month values.
+
+For analyses, mutually exclusive shortcuts such as `--month`, `--day` and `--week` must not be combined. `--period-start` may be combined with `--period-end`; if `--period-end` is omitted, the existing API/legacy default behavior applies. `--period-start` and `--period-end` must not be combined with `--month`, `--day` or `--week`.
+
+Examples:
+
+```text
+lb --day -1
+ha --month -1
+ha --period-start -7 --period-end -1
+ac --day 2026-12-29
+pa --period-start -30
+```
