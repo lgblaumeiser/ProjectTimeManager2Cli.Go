@@ -434,6 +434,177 @@ func encodeJSON(value interface{}) ([]byte, error) {
 	return payload, nil
 }
 
+// ValidateRestoreArchive validates a restore ZIP locally before it is uploaded.
+func ValidateRestoreArchive(payload []byte) error {
+	return validateBackupZIP(payload, MaxRestoreBytes)
+}
+
+// ValidateBackupJSON validates the full restore JSON document independently of a ZIP archive.
+func ValidateBackupJSON(payload []byte) error {
+	if int64(len(payload)) > MaxBackupBytes {
+		return fmt.Errorf("backup.json exceeds configured limit")
+	}
+	if err := rejectDuplicateJSONKeys(payload); err != nil {
+		return err
+	}
+
+	type backupActivity struct {
+		ID           *int64  `json:"id"`
+		ProjectName  *string `json:"projectName"`
+		ActivityName *string `json:"activityName"`
+		ProjectID    *string `json:"projectId"`
+		ActivityID   *string `json:"activityId"`
+		Hidden       *bool   `json:"hidden"`
+	}
+	type backupBooking struct {
+		ID         *int64  `json:"id"`
+		Bookingday *string `json:"bookingday"`
+		Starttime  *string `json:"starttime"`
+		Endtime    *string `json:"endtime,omitempty"`
+		Activity   *int64  `json:"activity"`
+		Comment    *string `json:"comment,omitempty"`
+	}
+	type backupDocument struct {
+		Version    *int             `json:"version"`
+		Activities []backupActivity `json:"activities"`
+		Bookings   []backupBooking  `json:"bookings"`
+	}
+
+	var document backupDocument
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&document); err != nil {
+		return fmt.Errorf("invalid backup.json: %w", err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return fmt.Errorf("invalid backup.json: trailing data")
+	}
+	if document.Version == nil || *document.Version != 1 {
+		return fmt.Errorf("invalid backup.json: version must be 1")
+	}
+	if document.Activities == nil {
+		return fmt.Errorf("invalid backup.json: activities must be a JSON array")
+	}
+	if document.Bookings == nil {
+		return fmt.Errorf("invalid backup.json: bookings must be a JSON array")
+	}
+
+	activityIDs := make(map[int64]struct{}, len(document.Activities))
+	for i, activity := range document.Activities {
+		if activity.ID == nil || activity.ProjectName == nil || activity.ActivityName == nil || activity.ProjectID == nil || activity.ActivityID == nil || activity.Hidden == nil {
+			return fmt.Errorf("invalid backup.json activity element %d: missing required fields", i)
+		}
+		if _, exists := activityIDs[*activity.ID]; exists {
+			return fmt.Errorf("invalid backup.json activity element %d: duplicate id %d", i, *activity.ID)
+		}
+		activityIDs[*activity.ID] = struct{}{}
+	}
+
+	bookingIDs := make(map[int64]struct{}, len(document.Bookings))
+	for i, booking := range document.Bookings {
+		if booking.ID == nil || booking.Bookingday == nil || booking.Starttime == nil || booking.Activity == nil {
+			return fmt.Errorf("invalid backup.json booking element %d: missing required fields", i)
+		}
+		if _, exists := bookingIDs[*booking.ID]; exists {
+			return fmt.Errorf("invalid backup.json booking element %d: duplicate id %d", i, *booking.ID)
+		}
+		bookingIDs[*booking.ID] = struct{}{}
+		if _, ok := activityIDs[*booking.Activity]; !ok {
+			return fmt.Errorf("invalid backup.json booking element %d: activity reference %d not found", i, *booking.Activity)
+		}
+		parsedDay, err := time.Parse("2006-01-02", *booking.Bookingday)
+		if err != nil || parsedDay.Format("2006-01-02") != *booking.Bookingday {
+			return fmt.Errorf("invalid backup.json booking element %d: invalid booking date", i)
+		}
+		if !validBackupTime(*booking.Starttime, false) {
+			return fmt.Errorf("invalid backup.json booking element %d: invalid start time", i)
+		}
+		if booking.Endtime != nil && !validBackupTime(*booking.Endtime, true) {
+			return fmt.Errorf("invalid backup.json booking element %d: invalid end time", i)
+		}
+	}
+	return nil
+}
+
+func rejectDuplicateJSONKeys(payload []byte) error {
+	decoder := json.NewDecoder(bytes.NewReader(payload))
+	decoder.UseNumber()
+
+	var walk func() error
+	walk = func() error {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		switch delim := token.(type) {
+		case json.Delim:
+			if delim == '{' {
+				seen := make(map[string]struct{})
+				for decoder.More() {
+					keyToken, err := decoder.Token()
+					if err != nil {
+						return err
+					}
+					key, ok := keyToken.(string)
+					if !ok {
+						return fmt.Errorf("invalid backup.json: object key is not a string")
+					}
+					if _, exists := seen[key]; exists {
+						return fmt.Errorf("invalid backup.json: duplicate key %q", key)
+					}
+					seen[key] = struct{}{}
+					if err := walk(); err != nil {
+						return err
+					}
+				}
+				if _, err := decoder.Token(); err != nil {
+					return err
+				}
+			} else if delim == '[' {
+				for decoder.More() {
+					if err := walk(); err != nil {
+						return err
+					}
+				}
+				if _, err := decoder.Token(); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
+	if err := walk(); err != nil {
+		return fmt.Errorf("invalid backup.json: %w", err)
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return fmt.Errorf("invalid backup.json: trailing data")
+	}
+	return nil
+}
+
+func validBackupTime(value string, end bool) bool {
+	if len(value) != 5 || value[2] != ':' {
+		return false
+	}
+	for i, ch := range value {
+		if i == 2 {
+			continue
+		}
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	hours := int(value[0]-'0')*10 + int(value[1]-'0')
+	minutes := int(value[3]-'0')*10 + int(value[4]-'0')
+	if minutes > 59 || hours > 24 {
+		return false
+	}
+	return hours < 24 || (end && minutes == 0)
+}
+
 func validateBackupZIP(payload []byte, limit int64) error {
 	if int64(len(payload)) > limit {
 		return fmt.Errorf("backup ZIP exceeds configured limit")
@@ -467,55 +638,5 @@ func validateBackupZIP(payload []byte, limit int64) error {
 	if int64(len(data)) > limit {
 		return fmt.Errorf("backup.json exceeds configured limit")
 	}
-
-	type backupActivity struct {
-		ID           *int64  `json:"id"`
-		ProjectName  *string `json:"projectName"`
-		ActivityName *string `json:"activityName"`
-		ProjectID    *string `json:"projectId"`
-		ActivityID   *string `json:"activityId"`
-		Hidden       *bool   `json:"hidden"`
-	}
-	type backupBooking struct {
-		ID         *int64  `json:"id"`
-		Bookingday *string `json:"bookingday"`
-		Starttime  *string `json:"starttime"`
-		Activity   *int64  `json:"activity"`
-	}
-	type backupDocument struct {
-		Version    *int             `json:"version"`
-		Activities []backupActivity `json:"activities"`
-		Bookings   []backupBooking  `json:"bookings"`
-	}
-
-	var document backupDocument
-	if err := json.Unmarshal(data, &document); err != nil {
-		return fmt.Errorf("invalid backup.json: %w", err)
-	}
-	if document.Version == nil || *document.Version != 1 {
-		return fmt.Errorf("invalid backup.json structure")
-	}
-	if document.Activities == nil {
-		return fmt.Errorf("invalid backup.json activities: expected JSON array")
-	}
-	if document.Bookings == nil {
-		return fmt.Errorf("invalid backup.json bookings: expected JSON array")
-	}
-
-	activityIDs := make(map[int64]struct{}, len(document.Activities))
-	for i, activity := range document.Activities {
-		if activity.ID == nil || activity.ProjectName == nil || activity.ActivityName == nil || activity.ProjectID == nil || activity.ActivityID == nil || activity.Hidden == nil {
-			return fmt.Errorf("invalid backup.json activity element %d: missing required fields", i)
-		}
-		activityIDs[*activity.ID] = struct{}{}
-	}
-	for i, booking := range document.Bookings {
-		if booking.ID == nil || booking.Bookingday == nil || booking.Starttime == nil || booking.Activity == nil {
-			return fmt.Errorf("invalid backup.json booking element %d: missing required fields", i)
-		}
-		if _, ok := activityIDs[*booking.Activity]; !ok {
-			return fmt.Errorf("invalid backup.json booking element %d: activity reference %d not found", i, *booking.Activity)
-		}
-	}
-	return nil
+	return ValidateBackupJSON(data)
 }

@@ -29,7 +29,7 @@
 - [x] Task 3: Configuration and credential storage
 - [x] Task 4: OIDC authorization code with PKCE
 - [x] Task 5: HTTP API client and typed response handling
-- [ ] Task 6: Activities, bookings and legacy command handlers
+- [x] Task 6: Activities, bookings and legacy command handlers
 - [ ] Task 7: Analysis, backup, restore and licenses commands
 - [ ] Task 8: Docker and complete local backend lifecycle
 - [ ] Task 9: Documentation and manual acceptance
@@ -43,3 +43,16 @@
 - Relative month now anchors at the first day of the injected `now` month before applying negative months.
 - Negative week values are rejected for `--week` and `-w`; relative integers remain limited to day/month/period options.
 - Verification: focused packages passed, `go test ./...` passed, `go vet ./...` passed.
+
+## Task 5 ruling
+- [x] Full restore field/date/reference validation is owned by Task 7, not Task 5. Task 5 only validates archive structure and direct activity references.
+
+## Optional booking endtime/comment fix — 2026-12-30
+
+- Root cause: `ValidateBackupJSON` incorrectly included `comment` in the booking required-fields check.
+- Fix: booking required fields are now `id`, `bookingday`, `starttime`, and `activity`; `endtime` and `comment` remain optional.
+- Regression coverage: a booking containing only the four required fields is accepted.
+- Verification:
+  - `go test ./internal/api -run TestBackupJSONFullRestoreValidation` — passed.
+  - `go test ./internal/api ./internal/cli` — passed.
+  - `go vet ./internal/api ./internal/cli` — passed.

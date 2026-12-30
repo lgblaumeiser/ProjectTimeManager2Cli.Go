@@ -16,6 +16,8 @@ import (
 	"testing"
 )
 
+const validBackupJSON = `{"version":1,"activities":[],"bookings":[]}`
+
 type testTokenProvider struct{}
 
 func (testTokenProvider) AccessToken(context.Context) (string, error) {
@@ -470,32 +472,40 @@ func TestHTTPErrorRejectsCredentialPatterns(t *testing.T) {
 
 func TestBackupJSONAndRegularFileValidation(t *testing.T) {
 	valid := `{"version":1,"activities":[],"bookings":[]}`
-	invalidJSON := []string{
-		`{`,
-		`[]`,
-		`{"version":2,"activities":[],"bookings":[]}`,
-		`{"version":1,"activities":{},"bookings":[]}`,
-		`{"version":1,"activities":[],"bookings":null}`,
-		`{"version":1,"activities":[],"bookings":[]} trailing`,
+	invalidJSON := map[string]string{
+		"malformed":            `{`,
+		"not object":           `[]`,
+		"wrong version":        `{"version":2,"activities":[],"bookings":[]}`,
+		"missing version":      `{"activities":[],"bookings":[]}`,
+		"activities not array": `{"version":1,"activities":{},"bookings":[]}`,
+		"activities null":      `{"version":1,"activities":null,"bookings":[]}`,
+		"missing activities":   `{"version":1,"bookings":[]}`,
+		"missing bookings":     `{"version":1,"activities":[]}`,
+		"bookings not array":   `{"version":1,"activities":[],"bookings":{}}`,
+		"bookings null":        `{"version":1,"activities":[],"bookings":null}`,
+		"wrong activity type":  `{"version":1,"activities":[1],"bookings":[]}`,
+		"wrong booking type":   `{"version":1,"activities":[],"bookings":[false]}`,
+		"duplicate key":        `{"version":1,"activities":[],"activities":[],"bookings":[]}`,
+		"trailing data":        `{"version":1,"activities":[],"bookings":[]} trailing`,
 	}
-	for name, content := range map[string]string{
-		"malformed":            invalidJSON[0],
-		"not object":           invalidJSON[1],
-		"wrong version":        invalidJSON[2],
-		"activities not array": invalidJSON[3],
-		"bookings not array":   invalidJSON[4],
-		"trailing data":        invalidJSON[5],
-	} {
+	for name, content := range invalidJSON {
 		t.Run(name, func(t *testing.T) {
 			archive := makeBackupZIP(t, map[string]string{"backup.json": content})
 			if err := validateBackupZIP(archive, MaxBackupBytes); err == nil {
 				t.Fatalf("invalid backup.json accepted: %s", content)
 			}
+			if err := ValidateBackupJSON([]byte(content)); err == nil {
+				t.Fatalf("invalid backup JSON accepted by standalone validator: %s", content)
+			}
 		})
 	}
 
-	if err := validateBackupZIP(makeBackupZIP(t, map[string]string{"backup.json": valid}), MaxBackupBytes); err != nil {
+	archive := makeBackupZIP(t, map[string]string{"backup.json": valid})
+	if err := validateBackupZIP(archive, MaxBackupBytes); err != nil {
 		t.Fatalf("valid backup.json rejected: %v", err)
+	}
+	if err := ValidateBackupJSON([]byte(valid)); err != nil {
+		t.Fatalf("valid backup JSON rejected by standalone validator: %v", err)
 	}
 
 	var buf bytes.Buffer
@@ -516,8 +526,6 @@ func TestBackupJSONAndRegularFileValidation(t *testing.T) {
 		t.Fatal("non-regular backup.json accepted")
 	}
 }
-
-const validBackupJSON = `{"version":1,"activities":[],"bookings":[]}`
 
 func TestProviderRefreshFailurePreventsMutations(t *testing.T) {
 	called := false
@@ -663,5 +671,32 @@ func TestBackupJSONElementsValidation(t *testing.T) {
 	}
 	if err := validateBackupZIP(makeBackupZIP(t, map[string]string{"backup.json": validElements}), MaxBackupBytes); err != nil {
 		t.Fatalf("valid typed backup.json rejected: %v", err)
+	}
+}
+
+func TestBackupJSONFullRestoreValidation(t *testing.T) {
+	valid := `{"version":1,"activities":[{"id":7,"projectName":"PTM","activityName":"Coding","projectId":"P","activityId":"A","hidden":false}],"bookings":[{"id":9,"bookingday":"2026-12-30","starttime":"09:00","endtime":"10:00","activity":7,"comment":""}]}`
+	invalid := map[string]string{
+		"duplicate activity id": `{"version":1,"activities":[{"id":7,"projectName":"PTM","activityName":"Coding","projectId":"P","activityId":"A","hidden":false},{"id":7,"projectName":"PTM","activityName":"Other","projectId":"P","activityId":"B","hidden":false}],"bookings":[]}`,
+		"duplicate booking id":  `{"version":1,"activities":[{"id":7,"projectName":"PTM","activityName":"Coding","projectId":"P","activityId":"A","hidden":false}],"bookings":[{"id":9,"bookingday":"2026-12-30","starttime":"09:00","activity":7,"comment":""},{"id":9,"bookingday":"2026-12-31","starttime":"09:00","activity":7,"comment":""}]}`,
+		"invalid booking date":  `{"version":1,"activities":[{"id":7,"projectName":"PTM","activityName":"Coding","projectId":"P","activityId":"A","hidden":false}],"bookings":[{"id":9,"bookingday":"2026-02-30","starttime":"09:00","activity":7,"comment":""}]}`,
+		"invalid start time":    `{"version":1,"activities":[{"id":7,"projectName":"PTM","activityName":"Coding","projectId":"P","activityId":"A","hidden":false}],"bookings":[{"id":9,"bookingday":"2026-12-30","starttime":"25:00","activity":7,"comment":""}]}`,
+		"invalid end time":      `{"version":1,"activities":[{"id":7,"projectName":"PTM","activityName":"Coding","projectId":"P","activityId":"A","hidden":false}],"bookings":[{"id":9,"bookingday":"2026-12-30","starttime":"09:00","endtime":"24:01","activity":7,"comment":""}]}`,
+	}
+	if err := validateBackupZIP(makeBackupZIP(t, map[string]string{"backup.json": valid}), MaxBackupBytes); err != nil {
+		t.Fatalf("valid full backup rejected: %v", err)
+	}
+	for name, content := range invalid {
+		t.Run(name, func(t *testing.T) {
+			archive := makeBackupZIP(t, map[string]string{"backup.json": content})
+			if err := validateBackupZIP(archive, MaxBackupBytes); err == nil {
+				t.Fatalf("invalid full backup accepted: %s", content)
+			}
+		})
+	}
+
+	bookingWithoutOptionalFields := `{"version":1,"activities":[{"id":7,"projectName":"PTM","activityName":"Coding","projectId":"P","activityId":"C","hidden":false}],"bookings":[{"id":9,"bookingday":"2026-12-30","starttime":"09:00","activity":7}]}`
+	if err := ValidateBackupJSON([]byte(bookingWithoutOptionalFields)); err != nil {
+		t.Fatalf("booking without optional endtime/comment rejected: %v", err)
 	}
 }
