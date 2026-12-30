@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"os"
@@ -116,10 +117,7 @@ func (l *Lifecycle) prepare() (string, []string, error) {
 	if err := os.WriteFile(filepath.Join(l.opts.Home, "jwks-nginx.conf"), []byte(jwksNginx), 0600); err != nil {
 		return "", nil, fmt.Errorf("unable to prepare JWKS proxy")
 	}
-	image := l.opts.Config.BackendImage
-	if strings.TrimSpace(image) == "" {
-		image = "ptm:local"
-	}
+	image := strings.TrimSpace(l.opts.Config.BackendImage)
 	env := []string{
 		"PTM_HOME=" + l.opts.Home,
 		"PTM_BACKEND_IMAGE=" + image,
@@ -133,6 +131,9 @@ func (l *Lifecycle) prepare() (string, []string, error) {
 }
 
 func (l *Lifecycle) Start(ctx context.Context) error {
+	if strings.TrimSpace(l.opts.Config.BackendImage) == "" {
+		return fmt.Errorf("Docker lifecycle failed: backend image is not configured; set backend.image, PTM_BACKEND_IMAGE, or --image")
+	}
 	composeFile, env, err := l.prepare()
 	if err != nil {
 		return err
@@ -201,6 +202,27 @@ func (l *Lifecycle) Logs(ctx context.Context, follow bool) (string, error) {
 	return logs, nil
 }
 
+func (l *Lifecycle) StreamLogs(ctx context.Context, follow bool, stdout, stderr io.Writer) error {
+	composeFile, env, err := l.prepare()
+	if err != nil {
+		return err
+	}
+	if streaming, ok := l.commander.(StreamingCommander); ok {
+		if err := streaming.StreamLogs(ctx, composeFile, l.projectName(), env, follow, stdout, stderr); err != nil {
+			return fmt.Errorf("Docker lifecycle failed: unable to read backend logs")
+		}
+		return nil
+	}
+	logs, err := l.commander.Logs(ctx, composeFile, l.projectName(), env, follow)
+	if err != nil {
+		return fmt.Errorf("Docker lifecycle failed: unable to read backend logs")
+	}
+	if _, err := io.WriteString(stdout, logs); err != nil {
+		return fmt.Errorf("Docker lifecycle failed: unable to write backend logs")
+	}
+	return nil
+}
+
 func (l *Lifecycle) projectName() string {
 	if strings.TrimSpace(l.opts.Config.ProjectName) == "" {
 		return "ptm"
@@ -234,10 +256,18 @@ func ensureJWKSFiles(home string) error {
 	if err != nil {
 		return err
 	}
-	writePEM(caKey, caKeyPair, "RSA PRIVATE KEY", 0600)
-	writeCert(caCert, ca.Raw, 0600)
-	writePEM(serverKey, serverKeyPair, "RSA PRIVATE KEY", 0600)
-	writeCert(serverCert, der, 0600)
+	if err := writePEM(caKey, caKeyPair, "RSA PRIVATE KEY", 0600); err != nil {
+		return err
+	}
+	if err := writeCert(caCert, ca.Raw, 0600); err != nil {
+		return err
+	}
+	if err := writePEM(serverKey, serverKeyPair, "RSA PRIVATE KEY", 0600); err != nil {
+		return err
+	}
+	if err := writeCert(serverCert, der, 0600); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -263,11 +293,11 @@ func newCertificateAuthority() (*x509.Certificate, *rsa.PrivateKey, error) {
 }
 
 func fileExists(path string) bool { _, err := os.Stat(path); return err == nil }
-func writePEM(path string, key *rsa.PrivateKey, typ string, mode os.FileMode) {
-	_ = os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: x509.MarshalPKCS1PrivateKey(key)}), mode)
+func writePEM(path string, key *rsa.PrivateKey, typ string, mode os.FileMode) error {
+	return os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: x509.MarshalPKCS1PrivateKey(key)}), mode)
 }
-func writeCert(path string, der []byte, mode os.FileMode) {
-	_ = os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), mode)
+func writeCert(path string, der []byte, mode os.FileMode) error {
+	return os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), mode)
 }
 
 const defaultCompose = `services:
@@ -289,7 +319,7 @@ const defaultCompose = `services:
       - provider-access
 
   ptm:
-    image: ${PTM_BACKEND_IMAGE:-ptm:local}
+    image: ${PTM_BACKEND_IMAGE:?Set PTM_BACKEND_IMAGE}
     restart: unless-stopped
     environment:
       PTM_LISTEN_ADDR: 0.0.0.0:8080

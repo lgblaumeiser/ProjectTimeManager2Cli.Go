@@ -4,8 +4,10 @@
 package docker
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +40,12 @@ func (f *fakeCommander) Logs(context.Context, string, string, []string, bool) (s
 	return "stack log", f.err
 }
 func (f *fakeCommander) Pull(context.Context, string) error { f.pullCalls++; return f.err }
+func (f *fakeCommander) StreamLogs(ctx context.Context, composeFile, projectName string, env []string, follow bool, stdout, stderr io.Writer) error {
+	f.logsCalls++
+	f.follow = follow
+	_, err := stdout.Write([]byte("streamed stack log"))
+	return err
+}
 
 func TestLifecycleStartReadinessAndCompleteStack(t *testing.T) {
 	fake := &fakeCommander{}
@@ -80,7 +88,9 @@ func TestLifecycleLogsFollow(t *testing.T) {
 
 func TestLifecycleMissingDockerAndSecrets(t *testing.T) {
 	fake := &fakeCommander{err: errors.New("docker executable missing")}
-	life := NewLifecycle(fake, Options{Config: config.Default(), Home: t.TempDir()})
+	cfg := config.Default()
+	cfg.BackendImage = "ptm:test"
+	life := NewLifecycle(fake, Options{Config: cfg, Home: t.TempDir()})
 	err := life.Start(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "Docker") {
 		t.Fatalf("err=%v", err)
@@ -92,8 +102,40 @@ func TestLifecycleMissingDockerAndSecrets(t *testing.T) {
 
 func TestLifecycleReadinessTimeout(t *testing.T) {
 	fake := &fakeCommander{}
-	life := NewLifecycle(fake, Options{Config: config.Default(), Home: t.TempDir(), ReadyURL: "http://127.0.0.1:8080/healthz", Timeout: 5 * time.Millisecond, PollInterval: time.Millisecond, ReadyProbe: func(context.Context, string) error { return errors.New("not ready") }})
+	cfg := config.Default()
+	cfg.BackendImage = "ptm:test"
+	life := NewLifecycle(fake, Options{Config: cfg, Home: t.TempDir(), ReadyURL: "http://127.0.0.1:8080/healthz", Timeout: 5 * time.Millisecond, PollInterval: time.Millisecond, ReadyProbe: func(context.Context, string) error { return errors.New("not ready") }})
 	if err := life.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "readiness") {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestLifecycleRejectsMissingBackendImage(t *testing.T) {
+	fake := &fakeCommander{}
+	life := NewLifecycle(fake, Options{Config: config.Default(), Home: t.TempDir()})
+	err := life.Start(context.Background())
+	if err == nil {
+		t.Fatal("expected missing backend image error")
+	}
+	if !strings.Contains(err.Error(), "backend image") || !strings.Contains(err.Error(), "Docker") {
+		t.Fatalf("err=%v", err)
+	}
+	if fake.pullCalls != 0 || fake.upCalls != 0 {
+		t.Fatalf("pull=%d up=%d", fake.pullCalls, fake.upCalls)
+	}
+}
+
+func TestLifecycleStreamLogsFollow(t *testing.T) {
+	fake := &fakeCommander{}
+	life := NewLifecycle(fake, Options{Config: config.Default(), Home: t.TempDir()})
+	var stdout, stderr bytes.Buffer
+	if err := life.StreamLogs(context.Background(), true, &stdout, &stderr); err != nil {
+		t.Fatal(err)
+	}
+	if !fake.follow {
+		t.Fatal("follow was not passed to streaming commander")
+	}
+	if stdout.String() != "streamed stack log" {
+		t.Fatalf("stdout=%q", stdout.String())
 	}
 }

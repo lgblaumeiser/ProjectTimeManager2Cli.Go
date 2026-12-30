@@ -53,6 +53,8 @@ func runBackendCommand(args []string, configPath, apiURL string, commander appdo
 				fmt.Fprintf(stderr, "error: unknown backend option %q\n", arg)
 				return ExitUsage
 			}
+			fmt.Fprintf(stderr, "error: backend %s accepts no positional arguments\n", args[1])
+			return ExitUsage
 		}
 	}
 
@@ -117,12 +119,10 @@ func runBackendCommand(args []string, configPath, apiURL string, commander appdo
 		}
 		return ExitSuccess
 	case "logs":
-		logs, err := life.Logs(context.Background(), follow)
-		if err != nil {
+		if err := life.StreamLogs(context.Background(), follow, stdout, stderr); err != nil {
 			fmt.Fprintf(stderr, "error: %v\n", err)
 			return ExitBackend
 		}
-		fmt.Fprint(stdout, logs)
 		return ExitSuccess
 	default:
 		fmt.Fprintf(stderr, "error: unknown backend subcommand %q\n", args[1])

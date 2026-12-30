@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -19,6 +20,11 @@ type Commander interface {
 	Status(ctx context.Context, composeFile, projectName string, env []string) (string, error)
 	Logs(ctx context.Context, composeFile, projectName string, env []string, follow bool) (string, error)
 	Pull(ctx context.Context, image string) error
+}
+
+// StreamingCommander streams Docker process output instead of buffering it.
+type StreamingCommander interface {
+	StreamLogs(ctx context.Context, composeFile, projectName string, env []string, follow bool, stdout, stderr io.Writer) error
 }
 
 // CLICommander invokes Docker Compose directly.
@@ -84,6 +90,26 @@ func (c *CLICommander) Logs(ctx context.Context, composeFile, projectName string
 	return out, nil
 }
 
+func (c *CLICommander) StreamLogs(ctx context.Context, composeFile, projectName string, env []string, follow bool, stdout, stderr io.Writer) error {
+	if err := c.available(ctx); err != nil {
+		return err
+	}
+	action := []string{"logs", "--tail", "200"}
+	if follow {
+		action = append(action, "-f")
+	}
+	cmd := exec.CommandContext(ctx, "docker", composeArgs(projectName, composeFile, action...)...)
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("Docker logs failed")
+	}
+	return nil
+}
+
 func (c *CLICommander) Pull(ctx context.Context, image string) error {
 	if err := c.available(ctx); err != nil {
 		return err
@@ -109,8 +135,8 @@ func runOutput(ctx context.Context, env []string, name string, args ...string) (
 		cmd.Env = append(os.Environ(), env...)
 	}
 	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	cmd.Stdout = io.MultiWriter(&out, os.Stdout)
+	cmd.Stderr = io.MultiWriter(&out, os.Stderr)
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("Docker command failed")
 	}
