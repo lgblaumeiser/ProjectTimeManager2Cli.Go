@@ -77,3 +77,20 @@ gofmt -w .
 go test ./...
 go vet ./...
 ```
+
+## JWT claims and login scope fix — 2026-12-30
+
+### Changed
+
+- Changed `Exp`, `Nbf`, and `Iat` JWT claims in `internal/auth/login.go` to `int64` values.
+- Added `Exp > 0` validation in both unsigned and JWKS-signed ID-token paths.
+- Updated expiration, not-before, and issued-at comparisons to use integer claim values.
+- Updated token-response scope validation to require `openid` and `ptm:access` whenever a non-empty scope is returned.
+- Added a zero-`exp` regression test.
+
+### Verification
+
+- `gofmt -w internal/auth/login.go internal/auth/login_test.go` completed.
+- `go test ./internal/auth` passes.
+- `go vet ./...` passes.
+- `go test ./...` remains red in `internal/cli`; those tests receive `login required` and exit code 3 instead of their expected argument/help exit codes.

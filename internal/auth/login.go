@@ -252,6 +252,34 @@ func exchange(ctx context.Context, endpoint string, values url.Values) (tokenRes
 	return tokens, nil
 }
 
+func validateTokenResponseScopes(requested []string, returnedScope string) error {
+	if strings.TrimSpace(returnedScope) == "" {
+		return nil
+	}
+	returned := make(map[string]bool)
+	for _, scope := range strings.Fields(returnedScope) {
+		returned[scope] = true
+	}
+
+	required := []string{"openid", "ptm:access"}
+	for _, scope := range requested {
+		if scope != "" && scope != "offline_access" {
+			required = append(required, scope)
+		}
+	}
+	checked := make(map[string]bool)
+	for _, scope := range required {
+		if checked[scope] {
+			continue
+		}
+		checked[scope] = true
+		if !returned[scope] {
+			return fmt.Errorf("token response missing required scope %q", scope)
+		}
+	}
+	return nil
+}
+
 func validateIDToken(raw, issuer, audience string) error {
 	if raw == "" {
 		return fmt.Errorf("ID token is required")
@@ -265,18 +293,24 @@ func validateIDToken(raw, issuer, audience string) error {
 		return fmt.Errorf("invalid ID token")
 	}
 	var claims struct {
-		Issuer string `json:"iss"`
-		Aud    any    `json:"aud"`
+		Issuer   string `json:"iss"`
+		Audience any    `json:"aud"`
+		Exp      int64  `json:"exp"`
+		Nbf      int64  `json:"nbf"`
+		Iat      int64  `json:"iat"`
 	}
 	if err := json.Unmarshal(payload, &claims); err != nil {
 		return fmt.Errorf("invalid ID token")
 	}
-	if issuer != "" && claims.Issuer != issuer && strings.TrimRight(claims.Issuer, "/") != strings.TrimRight(issuer, "/") {
+	if claims.Exp <= 0 {
+		return fmt.Errorf("ID token missing exp claim")
+	}
+	if issuer != "" && (claims.Issuer == "" || (claims.Issuer != issuer && strings.TrimRight(claims.Issuer, "/") != strings.TrimRight(issuer, "/"))) {
 		return fmt.Errorf("ID token issuer mismatch")
 	}
 	if audience != "" {
 		valid := false
-		switch aud := claims.Aud.(type) {
+		switch aud := claims.Audience.(type) {
 		case string:
 			valid = aud == audience
 		case []any:
@@ -288,6 +322,21 @@ func validateIDToken(raw, issuer, audience string) error {
 		}
 		if !valid {
 			return fmt.Errorf("ID token audience mismatch")
+		}
+	}
+	now := time.Now().Unix()
+	if now >= claims.Exp {
+		return fmt.Errorf("ID token expired")
+	}
+	if claims.Nbf != 0 && now < claims.Nbf {
+		return fmt.Errorf("ID token not active")
+	}
+	if claims.Iat != 0 {
+		if now < claims.Iat {
+			return fmt.Errorf("ID token iat is in the future")
+		}
+		if claims.Iat >= claims.Exp {
+			return fmt.Errorf("ID token iat is not before exp")
 		}
 	}
 	return nil
@@ -324,11 +373,15 @@ func validateIDTokenWithJWKS(ctx context.Context, raw, issuer, audience string, 
 		Aud    any    `json:"aud"`
 		Exp    int64  `json:"exp"`
 		Nbf    int64  `json:"nbf"`
+		Iat    int64  `json:"iat"`
 	}
 	if err := json.Unmarshal(payloadJSON, &claims); err != nil {
 		return fmt.Errorf("invalid ID token")
 	}
-	if issuer != "" && claims.Issuer != issuer && strings.TrimRight(claims.Issuer, "/") != strings.TrimRight(issuer, "/") {
+	if claims.Exp <= 0 {
+		return fmt.Errorf("ID token missing exp claim")
+	}
+	if issuer != "" && (claims.Issuer == "" || (claims.Issuer != issuer && strings.TrimRight(claims.Issuer, "/") != strings.TrimRight(issuer, "/"))) {
 		return fmt.Errorf("ID token issuer mismatch")
 	}
 	if audience != "" {
@@ -371,6 +424,7 @@ func validateIDTokenWithJWKS(ctx context.Context, raw, issuer, audience string, 
 		Keys []struct {
 			Kty string `json:"kty"`
 			Kid string `json:"kid"`
+			Use string `json:"use"`
 			Alg string `json:"alg"`
 			N   string `json:"n"`
 			E   string `json:"e"`
@@ -381,7 +435,7 @@ func validateIDTokenWithJWKS(ctx context.Context, raw, issuer, audience string, 
 	}
 	var public *rsa.PublicKey
 	for _, key := range jwks.Keys {
-		if key.Kty == "RSA" && key.Kid == header.KeyID && (key.Alg == "" || key.Alg == "RS256") {
+		if header.KeyID != "" && key.Kty == "RSA" && key.Kid == header.KeyID && (key.Use == "" || key.Use == "sig") && (key.Alg == "" || key.Alg == "RS256") {
 			nBytes, err := base64.RawURLEncoding.DecodeString(key.N)
 			if err != nil {
 				continue
@@ -515,7 +569,13 @@ func Login(ctx context.Context, cfg config.Config, store CredentialStore) (Crede
 	if err != nil {
 		return Credentials{}, err
 	}
+	if err := validateTokenResponseScopes(cfg.Scopes, tokens.Scope); err != nil {
+		return Credentials{}, err
+	}
 	if err := validateIDTokenWithJWKS(ctx, tokens.IDToken, issuer, cfg.Audience, cfg); err != nil {
+		return Credentials{}, err
+	}
+	if err := validateTokenResponseScopes(cfg.Scopes, tokens.Scope); err != nil {
 		return Credentials{}, err
 	}
 
@@ -596,17 +656,8 @@ func Refresh(ctx context.Context, cfg config.Config, credentials Credentials) (C
 		if len(required) == 0 {
 			required = credentials.Scopes
 		}
-		returned := make(map[string]bool)
-		for _, scope := range updated.Scopes {
-			returned[scope] = true
-		}
-		for _, scope := range required {
-			if scope == "" || scope == "offline_access" {
-				continue
-			}
-			if !returned[scope] {
-				return Credentials{}, fmt.Errorf("login required: refresh response missing required scope %q", scope)
-			}
+		if err := validateTokenResponseScopes(required, tokens.Scope); err != nil {
+			return Credentials{}, fmt.Errorf("login required: %w", err)
 		}
 	}
 	return updated, nil

@@ -386,3 +386,138 @@ func TestValidateIDTokenWithJWKSVerifiesRS256(t *testing.T) {
 		t.Fatalf("valid signed ID token rejected: %v", err)
 	}
 }
+
+func TestValidateIDTokenWithJWKSRejectsUnsuitableKeys(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := base64.RawURLEncoding.EncodeToString(key.PublicKey.N.Bytes())
+	e := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.PublicKey.E)).Bytes())
+
+	for _, test := range []struct {
+		name string
+		jwk  map[string]any
+	}{
+		{name: "wrong use", jwk: map[string]any{"kty": "RSA", "kid": "test-key", "use": "enc", "alg": "RS256", "n": n, "e": e}},
+		{name: "wrong alg", jwk: map[string]any{"kty": "RSA", "kid": "test-key", "use": "sig", "alg": "RS512", "n": n, "e": e}},
+		{name: "wrong kid", jwk: map[string]any{"kty": "RSA", "kid": "other-key", "use": "sig", "alg": "RS256", "n": n, "e": e}},
+		{name: "not RSA", jwk: map[string]any{"kty": "EC", "kid": "test-key", "use": "sig", "alg": "RS256", "n": n, "e": e}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			jwks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]any{test.jwk}})
+			}))
+			defer jwks.Close()
+
+			header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","kid":"test-key","typ":"JWT"}`))
+			payloadBytes, _ := json.Marshal(map[string]any{
+				"iss": "https://issuer.example",
+				"aud": "ptm-cli",
+				"exp": time.Now().Add(time.Hour).Unix(),
+				"iat": time.Now().Add(-time.Minute).Unix(),
+				"nbf": time.Now().Add(-time.Minute).Unix(),
+			})
+			payload := base64.RawURLEncoding.EncodeToString(payloadBytes)
+			signed := header + "." + payload
+			digest := sha256.Sum256([]byte(signed))
+			signature, signErr := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
+			if signErr != nil {
+				t.Fatal(signErr)
+			}
+			raw := signed + "." + base64.RawURLEncoding.EncodeToString(signature)
+			cfg := config.Default()
+			cfg.Issuer = "https://issuer.example"
+			cfg.Audience = "ptm-cli"
+			cfg.JWKSURL = jwks.URL
+			if err := validateIDTokenWithJWKS(context.Background(), raw, cfg.Issuer, cfg.Audience, cfg); err == nil {
+				t.Fatal("unsuitable JWKS key was accepted")
+			}
+		})
+	}
+}
+
+func TestValidateTokenResponseScopes(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		requested []string
+		returned  string
+		wantErr   bool
+	}{
+		{name: "response scope omitted", requested: []string{"openid", "offline_access", "ptm:access"}, returned: "", wantErr: false},
+		{name: "all required scopes", requested: []string{"openid", "offline_access", "ptm:access"}, returned: "openid ptm:access", wantErr: false},
+		{name: "missing openid", requested: []string{"openid", "ptm:access"}, returned: "ptm:access", wantErr: true},
+		{name: "missing ptm access", requested: []string{"openid", "ptm:access"}, returned: "openid", wantErr: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateTokenResponseScopes(test.requested, test.returned)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("validateTokenResponseScopes() error = %v, wantErr %v", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateIDTokenRequiresExpAndValidatesIAT(t *testing.T) {
+	encodePayload := func(claims map[string]any) string {
+		payload, _ := json.Marshal(claims)
+		return "header." + base64.RawURLEncoding.EncodeToString(payload) + ".signature"
+	}
+
+	for _, test := range []struct {
+		name    string
+		claims  map[string]any
+		wantErr string
+	}{
+		{name: "missing exp", claims: map[string]any{"iss": "https://issuer.example", "aud": "ptm-cli", "iat": time.Now().Unix()}, wantErr: "exp"},
+		{name: "zero exp", claims: map[string]any{"iss": "https://issuer.example", "aud": "ptm-cli", "exp": int64(0), "iat": time.Now().Add(-time.Minute).Unix()}, wantErr: "exp"},
+		{name: "expired", claims: map[string]any{"iss": "https://issuer.example", "aud": "ptm-cli", "exp": time.Now().Add(-time.Minute).Unix(), "iat": time.Now().Add(-time.Hour).Unix()}, wantErr: "expired"},
+		{name: "not active", claims: map[string]any{"iss": "https://issuer.example", "aud": "ptm-cli", "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Add(-time.Minute).Unix(), "nbf": time.Now().Add(time.Minute).Unix()}, wantErr: "not active"},
+		{name: "future iat", claims: map[string]any{"iss": "https://issuer.example", "aud": "ptm-cli", "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Add(time.Minute).Unix()}, wantErr: "iat"},
+		{name: "valid", claims: map[string]any{"iss": "https://issuer.example", "aud": "ptm-cli", "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Add(-time.Minute).Unix(), "nbf": time.Now().Add(-time.Minute).Unix()}, wantErr: ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateIDToken(encodePayload(test.claims), "https://issuer.example", "ptm-cli")
+			if test.wantErr == "" {
+				if err != nil {
+					t.Fatalf("validateIDToken() error = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(strings.ToLower(err.Error()), test.wantErr) {
+				t.Fatalf("validateIDToken() error = %v, want containing %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateIDTokenRejectsIssuerAndAudienceMismatch(t *testing.T) {
+	makeRaw := func(claims map[string]any) string {
+		payload, _ := json.Marshal(claims)
+		return "header." + base64.RawURLEncoding.EncodeToString(payload) + ".signature"
+	}
+	base := map[string]any{"exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Add(-time.Minute).Unix()}
+
+	issuerClaims := copyClaims(base)
+	issuerClaims["iss"] = "https://other.example"
+	issuerClaims["aud"] = "ptm-cli"
+	if err := validateIDToken(makeRaw(issuerClaims), "https://issuer.example", "ptm-cli"); err == nil || !strings.Contains(err.Error(), "issuer") {
+		t.Fatalf("issuer mismatch error = %v", err)
+	}
+
+	audienceClaims := copyClaims(base)
+	audienceClaims["iss"] = "https://issuer.example"
+	audienceClaims["aud"] = "other-client"
+	if err := validateIDToken(makeRaw(audienceClaims), "https://issuer.example", "ptm-cli"); err == nil || !strings.Contains(err.Error(), "audience") {
+		t.Fatalf("audience mismatch error = %v", err)
+	}
+}
+
+func copyClaims(src map[string]any) map[string]any {
+	out := make(map[string]any, len(src))
+	for key, value := range src {
+		out[key] = value
+	}
+	return out
+}
