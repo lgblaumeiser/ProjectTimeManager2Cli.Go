@@ -4,6 +4,7 @@
 package api
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -94,7 +95,7 @@ func (c *Client) do(req *http.Request, operation string) (*http.Response, error)
 		if readErr != nil {
 			message = ""
 		}
-		return nil, &HTTPError{StatusCode: response.StatusCode, Message: strings.TrimSpace(message), Operation: operation}
+		return nil, &HTTPError{StatusCode: response.StatusCode, Message: sanitizeHTTPErrorMessage(response.StatusCode, message), Operation: operation}
 	}
 	return response, nil
 }
@@ -357,6 +358,9 @@ func (c *Client) Backup(ctx context.Context) ([]byte, error) {
 	if int64(len(payload)) > MaxBackupBytes {
 		return nil, fmt.Errorf("backup ZIP exceeds configured limit")
 	}
+	if err := validateBackupZIP(payload, MaxBackupBytes); err != nil {
+		return nil, err
+	}
 	return payload, nil
 }
 
@@ -378,6 +382,9 @@ func (c *Client) Restore(ctx context.Context, archive interface{}) error {
 	}
 	if int64(len(payload)) > MaxRestoreBytes {
 		return fmt.Errorf("restore ZIP exceeds configured limit")
+	}
+	if err := validateBackupZIP(payload, MaxRestoreBytes); err != nil {
+		return err
 	}
 	req, err := c.newRequest(ctx, http.MethodPut, "/backup", "restore", bytes.NewReader(payload), "application/zip")
 	if err != nil {
@@ -425,4 +432,40 @@ func encodeJSON(value interface{}) ([]byte, error) {
 		return nil, fmt.Errorf("JSON request exceeds configured limit")
 	}
 	return payload, nil
+}
+
+func validateBackupZIP(payload []byte, limit int64) error {
+	if int64(len(payload)) > limit {
+		return fmt.Errorf("backup ZIP exceeds configured limit")
+	}
+	reader, err := zip.NewReader(bytes.NewReader(payload), int64(len(payload)))
+	if err != nil {
+		return fmt.Errorf("invalid backup ZIP: %w", err)
+	}
+	if len(reader.File) != 1 {
+		return fmt.Errorf("backup ZIP must contain exactly one backup.json entry")
+	}
+	entry := reader.File[0]
+	if entry.Name != "backup.json" || entry.FileInfo().IsDir() {
+		return fmt.Errorf("backup ZIP must contain exactly one backup.json entry")
+	}
+	if entry.UncompressedSize64 > uint64(limit) {
+		return fmt.Errorf("backup.json exceeds configured limit")
+	}
+	file, err := entry.Open()
+	if err != nil {
+		return fmt.Errorf("unable to read backup.json: %w", err)
+	}
+	data, readErr := io.ReadAll(io.LimitReader(file, limit+1))
+	closeErr := file.Close()
+	if readErr != nil {
+		return fmt.Errorf("unable to read backup.json: %w", readErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("unable to close backup.json: %w", closeErr)
+	}
+	if int64(len(data)) > limit {
+		return fmt.Errorf("backup.json exceeds configured limit")
+	}
+	return nil
 }

@@ -4,7 +4,10 @@
 package api
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -129,7 +132,7 @@ func TestRestoreRejectsArchiveOverLimitBeforeRequest(t *testing.T) {
 }
 
 func TestBackupAndRestoreBinary(t *testing.T) {
-	archive := []byte("PK\x03\x04backup")
+	archive := makeBackupZIP(t, map[string]string{"backup.json": `{"activities":[]}`})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
@@ -153,6 +156,333 @@ func TestBackupAndRestoreBinary(t *testing.T) {
 		t.Fatalf("backup = %q, %v", got, err)
 	}
 	if err := client.Restore(context.Background(), strings.NewReader(string(archive))); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackupAndRestoreCorruptZip(t *testing.T) {
+	archive := []byte("PK\x03\x04backup")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "application/zip")
+			_, _ = w.Write(archive)
+			return
+		}
+		t.Fatal("corrupt restore archive reached server")
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL, server.Client(), testTokenProvider{})
+	if _, err := client.Backup(context.Background()); err == nil {
+		t.Fatal("corrupt backup ZIP accepted")
+	}
+	if err := client.Restore(context.Background(), io.LimitReader(strings.NewReader(string(archive)), MaxRestoreBytes+1)); err == nil {
+		t.Fatal("corrupt restore ZIP accepted")
+	}
+}
+
+func TestSafeHTTPError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, "unexpected error")
+	}))
+	defer server.Close()
+
+	_, err := NewClient(server.URL, server.Client(), testTokenProvider{}).ListActivities(context.Background())
+	var httpErr *HTTPError
+	if !AsHTTPError(err, &httpErr) {
+		t.Fatalf("error = %T %v", err, err)
+	}
+	if httpErr.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("status code = %d", httpErr.StatusCode)
+	}
+	if httpErr.Message != "unexpected error" {
+		t.Fatalf("message = %q", httpErr.Message)
+	}
+}
+
+func TestProviderFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, "unauthorized")
+	}))
+	defer server.Close()
+
+	client := NewClient(server.URL, server.Client(), testTokenProvider{})
+	_, err := client.ListActivities(context.Background())
+	if err == nil {
+		t.Fatal("expected error from provider")
+	}
+	var httpErr *HTTPError
+	if !AsHTTPError(err, &httpErr) {
+		t.Fatalf("error = %T %v", err, err)
+	}
+	if httpErr.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("status code = %d", httpErr.StatusCode)
+	}
+	if httpErr.Message != "unauthorized" {
+		t.Fatalf("message = %q", httpErr.Message)
+	}
+}
+
+func makeBackupZIP(t *testing.T, entries map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, content := range entries {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestActivityAndBookingMutationsContract(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer secret-access-token" {
+			t.Fatal("bearer authorization missing")
+		}
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/activities":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"id":7,"projectName":"PTM","activityName":"Coding","projectId":"P","activityId":"A","hidden":false}`)
+		case r.Method == http.MethodPatch && r.URL.Path == "/activities/7":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"id":7,"projectName":"PTM","activityName":"Review","projectId":"P","activityId":"A","hidden":false}`)
+		case r.Method == http.MethodDelete && r.URL.Path == "/activities/7":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/bookings":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"id":9,"bookingday":"2026-12-30","starttime":"09:00","endtime":"10:00","activity":7}`)
+		case r.Method == http.MethodPatch && r.URL.Path == "/bookings/9":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"id":9,"bookingday":"2026-12-30","starttime":"10:00","endtime":"11:00","activity":7}`)
+		case r.Method == http.MethodDelete && r.URL.Path == "/bookings/9":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPut && r.URL.Path == "/bookings":
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `[{"id":9,"bookingday":"2026-12-30","starttime":"09:00","endtime":"09:30","activity":7}]`)
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
+		}
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, server.Client(), testTokenProvider{})
+
+	if _, err := client.CreateActivity(context.Background(), NewActivityData{ProjectName: "PTM", ActivityName: "Coding", ProjectId: "P", ActivityId: "A"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ChangeActivity(context.Background(), 7, ChangeActivityData{}); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := client.DeleteActivity(context.Background(), 7); err != nil || !deleted {
+		t.Fatalf("delete activity: deleted=%v err=%v", deleted, err)
+	}
+	if _, err := client.CreateBooking(context.Background(), NewBookingData{Bookingday: "2026-12-30", Starttime: "09:00", Activity: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ChangeBooking(context.Background(), 9, ChangedBookingData{}); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := client.DeleteBooking(context.Background(), 9); err != nil || !deleted {
+		t.Fatalf("delete booking: deleted=%v err=%v", deleted, err)
+	}
+	if _, err := client.AddBreak(context.Background(), AddBreak{Breakday: "2026-12-30", Breakstart: "12:00", Breaklength: 30}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGetActivityAndGetBookingContract(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/activities/7":
+			_, _ = io.WriteString(w, `{"id":7,"projectName":"PTM","activityName":"Coding","projectId":"P","activityId":"A","hidden":false}`)
+		case "/bookings/9":
+			_, _ = io.WriteString(w, `{"id":9,"bookingday":"2026-12-30","starttime":"09:00","activity":7}`)
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, server.Client(), testTokenProvider{})
+	if _, err := client.GetActivity(context.Background(), 7); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.GetBooking(context.Background(), 9); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnalysisNamesAndParametersContract(t *testing.T) {
+	for _, analyzer := range []string{"hours", "activities", "projects"} {
+		t.Run(analyzer, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/analysis/"+analyzer {
+					t.Fatalf("unexpected request: %s %s", r.Method, r.URL.String())
+				}
+				if r.URL.Query().Get("startdate") != "2026-12-01" || r.URL.Query().Get("enddate") != "2026-12-31" {
+					t.Fatalf("analysis params = %q", r.URL.RawQuery)
+				}
+				_, _ = io.WriteString(w, `[["row","value"]]`)
+			}))
+			defer server.Close()
+			got, err := NewClient(server.URL, server.Client(), testTokenProvider{}).RunAnalysis(context.Background(), analyzer, "2026-12-01", "2026-12-31")
+			if err != nil || len(got) != 1 {
+				t.Fatalf("analysis = %#v, err=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestNotFoundContract(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, "missing")
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, server.Client(), testTokenProvider{})
+	operations := []func() error{
+		func() error { _, err := client.GetActivity(context.Background(), 404); return err },
+		func() error { _, err := client.GetBooking(context.Background(), 404); return err },
+		func() error { _, err := client.DeleteActivity(context.Background(), 404); return err },
+		func() error { _, err := client.DeleteBooking(context.Background(), 404); return err },
+	}
+	for _, operation := range operations {
+		err := operation()
+		var httpErr *HTTPError
+		if !AsHTTPError(err, &httpErr) || httpErr.StatusCode != http.StatusNotFound {
+			t.Fatalf("404 error = %#v", err)
+		}
+	}
+}
+
+func TestHTTPErrorRejectsUnsafeMessages(t *testing.T) {
+	bodies := []string{"", "  ", "invalid\r\nAuthorization: Bearer secret", "Authorization: Bearer secret", strings.Repeat("x", int(MaxTextBytes)+1)}
+	for _, body := range bodies {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, body)
+		}))
+		_, err := NewClient(server.URL, server.Client(), testTokenProvider{}).ListActivities(context.Background())
+		server.Close()
+		var httpErr *HTTPError
+		if !AsHTTPError(err, &httpErr) {
+			t.Fatalf("error = %T %v", err, err)
+		}
+		if strings.Contains(httpErr.Message, "Authorization") || strings.Contains(httpErr.Message, "Bearer") || strings.Contains(httpErr.Message, "secret") || strings.ContainsAny(httpErr.Message, "\r\n\t") {
+			t.Fatalf("unsafe HTTPError message = %q", httpErr.Message)
+		}
+		if len(httpErr.Message) > 1024 {
+			t.Fatalf("HTTPError message length = %d", len(httpErr.Message))
+		}
+	}
+}
+
+type failingTokenProvider struct{}
+
+func (failingTokenProvider) AccessToken(context.Context) (string, error) {
+	return "", errors.New("refresh failed")
+}
+
+func TestProviderRefreshFailurePreventsMutations(t *testing.T) {
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, server.Client(), failingTokenProvider{})
+	validZIP := makeBackupZIP(t, map[string]string{"backup.json": `{}`})
+
+	operations := []func() error{
+		func() error { _, err := client.CreateActivity(context.Background(), NewActivityData{}); return err },
+		func() error {
+			_, err := client.ChangeActivity(context.Background(), 7, ChangeActivityData{})
+			return err
+		},
+		func() error { _, err := client.DeleteActivity(context.Background(), 7); return err },
+		func() error { _, err := client.CreateBooking(context.Background(), NewBookingData{}); return err },
+		func() error {
+			_, err := client.ChangeBooking(context.Background(), 9, ChangedBookingData{})
+			return err
+		},
+		func() error { _, err := client.DeleteBooking(context.Background(), 9); return err },
+		func() error { _, err := client.AddBreak(context.Background(), AddBreak{}); return err },
+		func() error { return client.Restore(context.Background(), validZIP) },
+	}
+	for _, operation := range operations {
+		err := operation()
+		var httpErr *HTTPError
+		if !AsHTTPError(err, &httpErr) || httpErr.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("provider failure error = %#v", err)
+		}
+	}
+	if called {
+		t.Fatal("provider refresh failure reached HTTP server")
+	}
+}
+
+func TestBackupRequiresValidZIPWithBackupJSON(t *testing.T) {
+	invalid := []byte("not a zip")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(invalid)
+	}))
+	defer server.Close()
+	if _, err := NewClient(server.URL, server.Client(), testTokenProvider{}).Backup(context.Background()); err == nil {
+		t.Fatal("invalid backup ZIP accepted")
+	}
+
+	valid := makeBackupZIP(t, map[string]string{"backup.json": `{}`})
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(valid)
+	}))
+	defer server.Close()
+	got, err := NewClient(server.URL, server.Client(), testTokenProvider{}).Backup(context.Background())
+	if err != nil || !bytes.Equal(got, valid) {
+		t.Fatalf("backup = %q, err=%v", got, err)
+	}
+}
+
+func TestRestoreValidatesZIPBeforeUpload(t *testing.T) {
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	client := NewClient(server.URL, server.Client(), testTokenProvider{})
+
+	for name, archive := range map[string][]byte{
+		"not zip":       []byte("not a zip"),
+		"wrong entry":   makeBackupZIP(t, map[string]string{"other.json": `{}`}),
+		"extra entries": makeBackupZIP(t, map[string]string{"backup.json": `{}`, "extra": "x"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := client.Restore(context.Background(), archive); err == nil {
+				t.Fatal("invalid restore archive accepted")
+			}
+		})
+	}
+	if called {
+		t.Fatal("invalid restore archive reached server")
+	}
+
+	valid := makeBackupZIP(t, map[string]string{"backup.json": `{}`})
+	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || !bytes.Equal(body, valid) {
+			t.Fatalf("restore body = %q, err=%v", body, err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if err := client.Restore(context.Background(), valid); err != nil {
 		t.Fatal(err)
 	}
 }
