@@ -21,11 +21,17 @@ import (
 )
 
 type App struct {
-	version string
+	version   string
+	apiClient *api.Client
 }
 
 func NewApp(version string) *App {
 	return &App{version: version}
+}
+
+// SetAPIClient overrides API client construction for testability.
+func (a *App) SetAPIClient(client *api.Client) {
+	a.apiClient = client
 }
 
 var dateOptions = map[string]bool{
@@ -211,6 +217,85 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 		return runBookingCommand(filtered, format, stdout, stderr, client)
 	}
 
+	if isAnalysisCommand(filtered[0]) {
+		seen := make(map[string]bool)
+		for i := 1; i < len(filtered); i++ {
+			arg := filtered[i]
+			if arg == "-h" || arg == "--help" {
+				return runAnalysisCommand(filtered, format, stdout, stderr, nil)
+			}
+			if equalsDateOption(arg) {
+				fmt.Fprintln(stderr, "error: date options require separate option and value syntax (for example --month -1)")
+				return ExitUsage
+			}
+			if dateOptions[arg] {
+				if i+1 >= len(filtered) {
+					fmt.Fprintf(stderr, "error: %s requires a value\n", arg)
+					return ExitUsage
+				}
+				value := filtered[i+1]
+				if !validDateOptionValue(arg, value) {
+					fmt.Fprintf(stderr, "error: invalid value %q for %s\n", value, arg)
+					return ExitUsage
+				}
+				canonical := canonicalDateOption(arg)
+				if seen[canonical] {
+					fmt.Fprintf(stderr, "error: conflicting or duplicate date option %s\n", arg)
+					return ExitUsage
+				}
+				seen[canonical] = true
+				if hasConflictingDateShortcuts(seen) {
+					fmt.Fprintln(stderr, "error: --month, --day and --week are mutually exclusive and cannot be combined with --period-start or --period-end")
+					return ExitUsage
+				}
+				i++
+				continue
+			}
+			fmt.Fprintf(stderr, "error: unknown option %q for %s\n", arg, filtered[0])
+			return ExitUsage
+		}
+		if !a.resolveProtectedCredentials(configPath, stderr) {
+			return ExitAuth
+		}
+		client, err := newTask6APIClient(configPath, apiURL)
+		if err != nil {
+			fmt.Fprintln(stderr, "error: unable to load API configuration")
+			return ExitOperational
+		}
+		return runAnalysisCommand(filtered, format, stdout, stderr, client)
+	}
+
+	if filtered[0] == "backup" || filtered[0] == "restore" || filtered[0] == "licenses" {
+		for i := 1; i < len(filtered); i++ {
+			if filtered[i] == "-h" || filtered[i] == "--help" {
+				return runInfrastructureCommand(filtered, format, stdout, stderr, nil)
+			}
+		}
+		if filtered[0] == "licenses" {
+			var client *api.Client
+			if a.apiClient != nil {
+				client = a.apiClient
+			} else {
+				var err error
+				client, err = newPublicAPIClient(configPath, apiURL)
+				if err != nil {
+					fmt.Fprintln(stderr, "error: unable to load API configuration")
+					return ExitOperational
+				}
+			}
+			return runInfrastructureCommand(filtered, format, stdout, stderr, client)
+		}
+		if !a.resolveProtectedCredentials(configPath, stderr) {
+			return ExitAuth
+		}
+		client, err := newTask6APIClient(configPath, apiURL)
+		if err != nil {
+			fmt.Fprintln(stderr, "error: unable to load API configuration")
+			return ExitOperational
+		}
+		return runInfrastructureCommand(filtered, format, stdout, stderr, client)
+	}
+
 	if filtered[0] == "login" {
 		if len(filtered) == 2 && filtered[1] == "status" {
 			credentials, err := auth.LoadCredentials(defaultCredentialsPath())
@@ -371,6 +456,12 @@ func writeGlobalHelp(w io.Writer, version string) {
 	fmt.Fprintln(w, "  cb, change_booking     change a booking")
 	fmt.Fprintln(w, "  br, add_break          add a break")
 	fmt.Fprintln(w, "  lb, list_bookings      list bookings")
+	fmt.Fprintln(w, "  ha, hour_analysis      run hour analysis")
+	fmt.Fprintln(w, "  ac, activities_analysis  run activities analysis")
+	fmt.Fprintln(w, "  pa, projects_analysis    run projects analysis")
+	fmt.Fprintln(w, "  backup                download a backup ZIP")
+	fmt.Fprintln(w, "  restore <archive>     restore a backup ZIP")
+	fmt.Fprintln(w, "  licenses              show license notices")
 	fmt.Fprintln(w, "  login             authorize with Pocket ID")
 	fmt.Fprintln(w, "  login status      show local credential status")
 	fmt.Fprintln(w, "  logout            delete local credentials")
@@ -455,4 +546,44 @@ func newTask6APIClient(configPath, apiURL string) (*api.Client, error) {
 	}
 	provider := api.StaticTokenProvider(credentials.AccessToken)
 	return api.NewClient(cfg.APIURL, &http.Client{Timeout: api.RequestTimeout}, provider), nil
+}
+
+func newPublicAPIClient(configPath, apiURL string) (*api.Client, error) {
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		if configPath != "" {
+			return nil, err
+		}
+
+		for _, key := range []string{
+			"PTM_API_URL", "PTM_ISSUER", "PTM_CLIENT_ID", "PTM_FORMAT",
+			"PTM_BACKEND_IMAGE", "PTM_COMPOSE_FILE", "PTM_PROJECT",
+			"PTM_AUTHORIZATION_ENDPOINT", "PTM_TOKEN_ENDPOINT", "PTM_REDIRECT_URI",
+			"PTM_CALLBACK_PORT", "PTM_JWKS_URL", "PTM_AUDIENCE",
+		} {
+			if os.Getenv(key) != "" {
+				return nil, err
+			}
+		}
+
+		if home, homeErr := os.UserHomeDir(); homeErr == nil {
+			defaultPath := filepath.Join(home, ".ptm", "config.yaml")
+			if _, statErr := os.Stat(defaultPath); statErr == nil || !os.IsNotExist(statErr) {
+				return nil, err
+			}
+		}
+		cfg = config.Default()
+	} else if apiURL != "" {
+		cfg, err = cfg.Override(config.Config{APIURL: apiURL})
+		if err != nil {
+			return nil, err
+		}
+	}
+	if apiURL != "" {
+		cfg, err = cfg.Override(config.Config{APIURL: apiURL})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return api.NewClient(cfg.APIURL, &http.Client{Timeout: api.RequestTimeout}, api.StaticTokenProvider("")), nil
 }
