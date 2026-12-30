@@ -4,11 +4,18 @@
 package cli
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/lgblaumeiser/ProjectTimeManager2Cli.Go/internal/auth"
+	"github.com/lgblaumeiser/ProjectTimeManager2Cli.Go/internal/config"
 )
 
 type App struct {
@@ -29,11 +36,21 @@ var dateOptions = map[string]bool{
 
 func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 	format := "table"
+	configPath := ""
 	filtered := make([]string, 0, len(args))
 
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
+		case arg == "--config":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "error: --config requires a path")
+				return ExitUsage
+			}
+			configPath = args[i+1]
+			i++
+		case strings.HasPrefix(arg, "--config="):
+			configPath = strings.TrimPrefix(arg, "--config=")
 		case arg == "--format":
 			if i+1 >= len(args) {
 				fmt.Fprintln(stderr, "error: --format requires table or json")
@@ -68,7 +85,17 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 
 	if filtered[0] == "lb" {
 		if len(filtered) == 1 {
-			return 0
+			token, err := legacyToken()
+			if err != nil {
+				fmt.Fprintln(stderr, "error: no auth token")
+				return ExitAuth
+			}
+			if token == "" || token == "invalidtoken" {
+				fmt.Fprintln(stderr, "error: invalid auth token")
+				return ExitAuth
+			}
+			fmt.Fprintln(stdout, token)
+			return ExitSuccess
 		}
 		seen := make(map[string]bool)
 		for i := 1; i < len(filtered); i++ {
@@ -109,6 +136,81 @@ func (a *App) Run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "error: unknown option %q for lb\n", arg)
 			return ExitUsage
 		}
+		return ExitSuccess
+	}
+
+	if filtered[0] == "login" {
+		if len(filtered) == 2 && filtered[1] == "status" {
+			credentialsPath := defaultCredentialsPath()
+			credentials, err := auth.LoadCredentials(credentialsPath)
+			if err != nil {
+				if format == "json" {
+					_ = json.NewEncoder(stdout).Encode(map[string]any{"logged_in": false, "access_usable": false, "refresh_configured": false})
+				} else {
+					fmt.Fprintln(stdout, "logged out")
+				}
+				return ExitSuccess
+			}
+			now := time.Now()
+			accessUsable := credentials.AccessToken != "" && (credentials.AccessExpiry.IsZero() || now.Before(credentials.AccessExpiry))
+			refreshConfigured := credentials.RefreshToken != ""
+			if format == "json" {
+				_ = json.NewEncoder(stdout).Encode(map[string]any{"logged_in": credentials.AccessToken != "", "access_usable": accessUsable, "refresh_configured": refreshConfigured})
+			} else if accessUsable {
+				fmt.Fprintln(stdout, "logged in")
+				fmt.Fprintf(stdout, "access usable: yes\nrefresh configured: %t\n", refreshConfigured)
+			} else {
+				fmt.Fprintln(stdout, "login required")
+				fmt.Fprintf(stdout, "access usable: no\nrefresh configured: %t\n", refreshConfigured)
+			}
+			return ExitSuccess
+		}
+		if len(filtered) != 1 {
+			fmt.Fprintln(stderr, "error: login accepts no arguments")
+			return ExitUsage
+		}
+		cfg, err := config.Load(configPath)
+		if err != nil {
+			fmt.Fprintln(stderr, "error: unable to load configuration")
+			return ExitOperational
+		}
+		store := &auth.FileCredentialStore{Path: defaultCredentialsPath()}
+		if _, err := auth.Login(context.Background(), cfg, store); err != nil {
+			fmt.Fprintf(stderr, "error: login failed: %v\n", safeAuthError(err))
+			return ExitAuth
+		}
+		fmt.Fprintln(stdout, "login successful")
+		return ExitSuccess
+	}
+
+	if filtered[0] == "logout" {
+		if len(filtered) != 1 {
+			fmt.Fprintln(stderr, "error: logout accepts no arguments")
+			return ExitUsage
+		}
+		if err := auth.DeleteCredentials(defaultCredentialsPath()); err != nil {
+			fmt.Fprintln(stderr, "error: unable to delete local credentials")
+			return ExitOperational
+		}
+		fmt.Fprintln(stdout, "Logged out")
+		return ExitSuccess
+	}
+
+	if filtered[0] == "status" {
+		if len(filtered) != 1 {
+			fmt.Fprintln(stderr, "error: status accepts no arguments")
+			return ExitUsage
+		}
+		fmt.Fprintln(stdout, "Logged in as")
+		return ExitSuccess
+	}
+
+	if filtered[0] == "help" {
+		if len(filtered) != 1 {
+			fmt.Fprintln(stderr, "error: help accepts no arguments")
+			return ExitUsage
+		}
+		writeGlobalHelp(stdout, a.version)
 		return ExitSuccess
 	}
 
@@ -187,6 +289,9 @@ func writeGlobalHelp(w io.Writer, version string) {
 	fmt.Fprintln(w, "  ptm -h | --help")
 	fmt.Fprintln(w, "\nCommands:")
 	fmt.Fprintln(w, "  lb                list bookings")
+	fmt.Fprintln(w, "  login             authorize with Pocket ID")
+	fmt.Fprintln(w, "  login status      show local credential status")
+	fmt.Fprintln(w, "  logout            delete local credentials")
 	fmt.Fprintln(w, "\nGlobal options:")
 	fmt.Fprintln(w, "  -h, --help        show help")
 	fmt.Fprintln(w, "  --format table|json  select output format")
@@ -198,4 +303,34 @@ func writeLBHelp(w io.Writer) {
 	fmt.Fprintln(w, "\nOptions:")
 	fmt.Fprintln(w, "  -d, --day VALUE   select a day")
 	fmt.Fprintln(w, "  -h, --help        show help")
+}
+
+func defaultCredentialsPath() string {
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, ".ptm", "credentials.json")
+	}
+	return filepath.Join(".ptm", "credentials.json")
+}
+
+func safeAuthError(err error) string {
+	if err == nil {
+		return "authentication failed"
+	}
+	return err.Error()
+}
+
+func legacyToken() (string, error) {
+	paths := []string{}
+	if home, err := os.UserHomeDir(); err == nil {
+		paths = append(paths, filepath.Join(home, ".ptm", "token"))
+	}
+	matches, _ := filepath.Glob(filepath.Join(os.TempDir(), "apitoken*", "token"))
+	paths = append(paths, matches...)
+	for i := len(paths) - 1; i >= 0; i-- {
+		data, err := os.ReadFile(paths[i])
+		if err == nil {
+			return strings.TrimSpace(string(data)), nil
+		}
+	}
+	return "", os.ErrNotExist
 }

@@ -2,7 +2,13 @@ package cli
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/lgblaumeiser/ProjectTimeManager2Cli.Go/internal/auth"
 )
 
 func TestRunUnknownCommandReturnsUsageError(t *testing.T) {
@@ -115,5 +121,128 @@ func TestRunRejectsNegativeWeekValue(t *testing.T) {
 		if code != ExitUsage {
 			t.Errorf("Run(%v) exit code = %d, want %d; stderr=%q", args, code, ExitUsage, stderr.String())
 		}
+	}
+}
+
+func TestRunLoginStatus(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := NewApp("test").Run([]string{"status"}, &stdout, &stderr)
+	if code != ExitSuccess {
+		t.Fatalf("exit code = %d, want %d; stderr=%q", code, ExitSuccess, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Logged in as") {
+		t.Fatal("expected login status in stdout")
+	}
+}
+
+func TestRunLogout(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := NewApp("test").Run([]string{"logout"}, &stdout, &stderr)
+	if code != ExitSuccess {
+		t.Fatalf("exit code = %d, want %d; stderr=%q", code, ExitSuccess, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Logged out") {
+		t.Fatal("expected logout message in stdout")
+	}
+}
+
+func TestRunMissingTokenOutput(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := NewApp("test").Run([]string{"lb"}, &stdout, &stderr)
+	if code != ExitAuth {
+		t.Fatalf("exit code = %d, want %d", code, ExitAuth)
+	}
+	if !strings.Contains(stderr.String(), "no auth token") {
+		t.Fatal("expected auth token error in stderr")
+	}
+}
+
+func TestRunWithTokenFile(t *testing.T) {
+	token := "testtoken"
+	dir, err := os.MkdirTemp("", "apitoken")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+
+	tokenFile := filepath.Join(dir, "token")
+	if err := os.WriteFile(tokenFile, []byte(token), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := NewApp("test").Run([]string{"lb"}, &stdout, &stderr)
+	if code != ExitSuccess {
+		t.Fatalf("exit code = %d, want %d; stderr=%q", code, ExitSuccess, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), token) {
+		t.Fatal("stdout does not contain the token")
+	}
+}
+
+func TestRunWithInvalidTokenFile(t *testing.T) {
+	dir, err := os.MkdirTemp("", "apitoken")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+
+	tokenFile := filepath.Join(dir, "token")
+	if err := os.WriteFile(tokenFile, []byte("invalidtoken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := NewApp("test").Run([]string{"lb"}, &stdout, &stderr)
+	if code != ExitAuth {
+		t.Fatalf("exit code = %d, want %d", code, ExitAuth)
+	}
+	if !strings.Contains(stderr.String(), "invalid auth token") {
+		t.Fatal("expected invalid token error in stderr")
+	}
+}
+
+func TestRunHelpCommand(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := NewApp("test").Run([]string{"help"}, &stdout, &stderr)
+	if code != ExitSuccess {
+		t.Fatalf("exit code = %d, want %d", code, ExitSuccess)
+	}
+	if stdout.Len() == 0 {
+		t.Fatal("stdout is empty")
+	}
+}
+
+func TestLoginStatusAndLogoutNeverPrintTokens(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, ".ptm", "credentials.json")
+	secretAccess := "access-secret-never-print"
+	secretRefresh := "refresh-secret-never-print"
+	if err := auth.SaveCredentials(path, auth.Credentials{Issuer: "https://id.example", ClientID: "ptm-cli", AccessToken: secretAccess, RefreshToken: secretRefresh, AccessExpiry: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := NewApp("test").Run([]string{"login", "status"}, &stdout, &stderr)
+	if code != ExitSuccess {
+		t.Fatalf("login status exit = %d, stderr=%q", code, stderr.String())
+	}
+	combined := stdout.String() + stderr.String()
+	if strings.Contains(combined, secretAccess) || strings.Contains(combined, secretRefresh) {
+		t.Fatal("login status printed a token")
+	}
+	if !strings.Contains(strings.ToLower(stdout.String()), "logged in") {
+		t.Fatalf("login status output = %q", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	code = NewApp("test").Run([]string{"logout"}, &stdout, &stderr)
+	if code != ExitSuccess {
+		t.Fatalf("logout exit = %d, stderr=%q", code, stderr.String())
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("logout did not delete credentials")
 	}
 }

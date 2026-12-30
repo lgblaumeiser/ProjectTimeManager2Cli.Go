@@ -18,6 +18,8 @@ type Credentials struct {
 	ClientID         string    `json:"client_id,omitempty"`
 	AccessToken      string    `json:"access_token,omitempty"`
 	RefreshToken     string    `json:"refresh_token,omitempty"`
+	AccessExpiry     time.Time `json:"access_expiry,omitempty"`
+	AccessExpiresAt  time.Time `json:"access_expires_at,omitempty"`
 	RefreshExpiry    time.Time `json:"refresh_expiry,omitempty"`
 	RefreshExpiresAt time.Time `json:"refresh_expires_at,omitempty"`
 	Scopes           []string  `json:"scopes,omitempty"`
@@ -84,6 +86,9 @@ func LoadCredentials(path string) (Credentials, error) {
 	var credentials Credentials
 	if err := json.Unmarshal(payload, &credentials); err != nil {
 		return Credentials{}, fmt.Errorf("invalid credentials file")
+	}
+	if credentials.AccessExpiry.IsZero() && !credentials.AccessExpiresAt.IsZero() {
+		credentials.AccessExpiry = credentials.AccessExpiresAt
 	}
 	if credentials.RefreshExpiry.IsZero() && !credentials.RefreshExpiresAt.IsZero() {
 		credentials.RefreshExpiry = credentials.RefreshExpiresAt

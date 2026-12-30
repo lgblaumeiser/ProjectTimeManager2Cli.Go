@@ -8,28 +8,38 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
 // Config contains the CLI settings used by commands and local backend lifecycle.
 type Config struct {
-	APIURL       string `yaml:"api_url" json:"api_url"`
-	Issuer       string `yaml:"issuer" json:"issuer"`
-	ClientID     string `yaml:"client_id" json:"client_id"`
-	Format       string `yaml:"format" json:"format"`
-	BackendImage string `yaml:"backend_image" json:"backend_image"`
-	ComposeFile  string `yaml:"compose_file" json:"compose_file"`
-	ProjectName  string `yaml:"project_name" json:"project_name"`
+	APIURL                string   `yaml:"api_url" json:"api_url"`
+	Issuer                string   `yaml:"issuer" json:"issuer"`
+	ClientID              string   `yaml:"client_id" json:"client_id"`
+	AuthorizationEndpoint string   `yaml:"authorization_endpoint" json:"authorization_endpoint"`
+	TokenEndpoint         string   `yaml:"token_endpoint" json:"token_endpoint"`
+	RedirectURI           string   `yaml:"redirect_uri" json:"redirect_uri"`
+	Audience              string   `yaml:"audience" json:"audience"`
+	Scopes                []string `yaml:"scopes" json:"scopes"`
+	CallbackPort          int      `yaml:"callback_port" json:"callback_port"`
+	Format                string   `yaml:"format" json:"format"`
+	BackendImage          string   `yaml:"backend_image" json:"backend_image"`
+	ComposeFile           string   `yaml:"compose_file" json:"compose_file"`
+	ProjectName           string   `yaml:"project_name" json:"project_name"`
 }
 
 // Default returns the built-in CLI configuration.
 func Default() Config {
 	return Config{
-		APIURL:      "http://localhost:8080",
-		Issuer:      "http://localhost:1411",
-		ClientID:    "ptm-cli",
-		Format:      "table",
-		ProjectName: "ptm",
+		APIURL:       "http://localhost:8080",
+		Issuer:       "http://localhost:1411",
+		ClientID:     "ptm-cli",
+		RedirectURI:  "http://127.0.0.1:37623/callback",
+		Scopes:       []string{"openid", "offline_access", "ptm:access"},
+		CallbackPort: 37623,
+		Format:       "table",
+		ProjectName:  "ptm",
 	}
 }
 
@@ -90,6 +100,24 @@ func (c Config) Override(flags Config) (Config, error) {
 	if flags.ProjectName != "" {
 		c.ProjectName = flags.ProjectName
 	}
+	if flags.AuthorizationEndpoint != "" {
+		c.AuthorizationEndpoint = flags.AuthorizationEndpoint
+	}
+	if flags.TokenEndpoint != "" {
+		c.TokenEndpoint = flags.TokenEndpoint
+	}
+	if flags.RedirectURI != "" {
+		c.RedirectURI = flags.RedirectURI
+	}
+	if flags.Audience != "" {
+		c.Audience = flags.Audience
+	}
+	if len(flags.Scopes) > 0 {
+		c.Scopes = append([]string(nil), flags.Scopes...)
+	}
+	if flags.CallbackPort != 0 {
+		c.CallbackPort = flags.CallbackPort
+	}
 	if err := validate(&c); err != nil {
 		return Config{}, err
 	}
@@ -117,6 +145,21 @@ func applyEnvironment(cfg *Config) {
 	}
 	if value := os.Getenv("PTM_PROJECT"); value != "" {
 		cfg.ProjectName = value
+	}
+	if value := os.Getenv("PTM_AUTHORIZATION_ENDPOINT"); value != "" {
+		cfg.AuthorizationEndpoint = value
+	}
+	if value := os.Getenv("PTM_TOKEN_ENDPOINT"); value != "" {
+		cfg.TokenEndpoint = value
+	}
+	if value := os.Getenv("PTM_REDIRECT_URI"); value != "" {
+		cfg.RedirectURI = value
+	}
+	if value := os.Getenv("PTM_AUDIENCE"); value != "" {
+		cfg.Audience = value
+	}
+	if value := os.Getenv("PTM_SCOPES"); value != "" {
+		cfg.Scopes = strings.Fields(strings.ReplaceAll(value, ",", " "))
 	}
 }
 
@@ -185,6 +228,20 @@ func parseYAML(data []byte, cfg *Config) error {
 			cfg.ComposeFile = value
 		case "project_name", "project-name", "project":
 			cfg.ProjectName = value
+		case "authorization_endpoint", "authorization-endpoint":
+			cfg.AuthorizationEndpoint = value
+		case "token_endpoint", "token-endpoint":
+			cfg.TokenEndpoint = value
+		case "redirect_uri", "redirect-uri":
+			cfg.RedirectURI = value
+		case "audience":
+			cfg.Audience = value
+		case "callback_port", "callback-port":
+			if port, err := strconv.Atoi(value); err == nil {
+				cfg.CallbackPort = port
+			}
+		case "scopes":
+			cfg.Scopes = strings.Fields(strings.ReplaceAll(value, ",", " "))
 		}
 	}
 	return nil
