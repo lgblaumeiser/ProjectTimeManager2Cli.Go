@@ -2,7 +2,7 @@ Generiere ein CLI welches die Funktionen der ptm-api.yaml OpenAPI Spec zur Verf�
 
 Implementierungstechnik ist Go
 
-Zielrepository ist ProjectTimeManagerCli.Go
+Zielrepository ist ProjectTimeManager2Cli.Go
 
 Ein entsprechender Client ist hier zu finden: https://github.com/lgblaumeiser/ProjectTimeManager/tree/master/codebase/ptm_cli
 
@@ -13,3 +13,5 @@ Zusätzlich soll eine Funktion eingebaut werden, die es erlaubt, das Backend aus
 Implementiere eine Anmeldemöglichkeit, mit der ein Nutzer sich ein Token und ein RefreshToken von dem Authentifizierungsservice zu holen.
 
 Ausgaben sollen auf der Kommandozeile erfolgen, die Ausgabe soll sinnvoll aufbereitet werden, Fehler sollen in einer verständlichen Ausgabe erfolgen.
+
+Erzeuge Github-Actions, mit denen bei einem Push auf das Repository die App gebaut und getestet wird. Außerdem eine weitere Github-Action, die ein Release erstellt, d.h., die Application baut und testet und ein Tag, sowie ein Github-Release erstellt. Das Release soll die Commits auflisten.
