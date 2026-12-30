@@ -5,6 +5,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,7 +68,7 @@ func Load(path string) (Config, error) {
 
 // Override applies explicit command-line values over all lower-precedence settings.
 // Empty values leave the corresponding setting unchanged.
-func (c Config) Override(flags Config) Config {
+func (c Config) Override(flags Config) (Config, error) {
 	if flags.APIURL != "" {
 		c.APIURL = flags.APIURL
 	}
@@ -89,7 +90,10 @@ func (c Config) Override(flags Config) Config {
 	if flags.ProjectName != "" {
 		c.ProjectName = flags.ProjectName
 	}
-	return c
+	if err := validate(&c); err != nil {
+		return Config{}, err
+	}
+	return c, nil
 }
 
 func applyEnvironment(cfg *Config) {
@@ -119,6 +123,32 @@ func applyEnvironment(cfg *Config) {
 func validate(cfg *Config) error {
 	if cfg.Format != "table" && cfg.Format != "json" {
 		return fmt.Errorf("unsupported output format")
+	}
+	if strings.TrimSpace(cfg.APIURL) == "" {
+		return fmt.Errorf("invalid API URL")
+	}
+	if err := validateAbsoluteHTTPURL(cfg.APIURL); err != nil {
+		return fmt.Errorf("invalid API URL")
+	}
+	if strings.TrimSpace(cfg.Issuer) == "" {
+		return fmt.Errorf("invalid issuer")
+	}
+	if err := validateAbsoluteHTTPURL(cfg.Issuer); err != nil {
+		return fmt.Errorf("invalid issuer")
+	}
+	if strings.TrimSpace(cfg.ClientID) == "" {
+		return fmt.Errorf("invalid client ID")
+	}
+	if strings.TrimSpace(cfg.ProjectName) == "" {
+		return fmt.Errorf("invalid project name")
+	}
+	return nil
+}
+
+func validateAbsoluteHTTPURL(raw string) error {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.Host == "" {
+		return fmt.Errorf("invalid URL")
 	}
 	return nil
 }

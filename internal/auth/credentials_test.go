@@ -27,8 +27,23 @@ func TestSaveAndLoadCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadCredentials() error = %v", err)
 	}
-	if got.Issuer != want.Issuer || got.ClientID != want.ClientID || got.AccessToken != want.AccessToken || got.RefreshToken != want.RefreshToken || !got.RefreshExpiry.Equal(want.RefreshExpiry) || len(got.Scopes) != 2 {
-		t.Errorf("credentials changed: %+v", got)
+	if got.Issuer != want.Issuer {
+		t.Error("issuer changed")
+	}
+	if got.ClientID != want.ClientID {
+		t.Error("client ID changed")
+	}
+	if got.AccessToken != want.AccessToken {
+		t.Error("access token changed")
+	}
+	if got.RefreshToken != want.RefreshToken {
+		t.Error("refresh token changed")
+	}
+	if !got.RefreshExpiry.Equal(want.RefreshExpiry) {
+		t.Error("refresh expiry changed")
+	}
+	if len(got.Scopes) != 2 {
+		t.Errorf("scope count = %d, want 2", len(got.Scopes))
 	}
 
 	if runtime.GOOS != "windows" {
@@ -57,8 +72,11 @@ func TestSaveCredentialsAtomicallyReplaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.AccessToken != "second" || got.RefreshToken != "two" {
-		t.Errorf("replacement credentials = %+v", got)
+	if got.AccessToken != "second" {
+		t.Error("replacement access token changed")
+	}
+	if got.RefreshToken != "two" {
+		t.Error("replacement refresh token changed")
 	}
 }
 

@@ -49,7 +49,7 @@ func TestLoadPrecedenceEnvironmentOverFile(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 	if got.APIURL != "https://env.example" || got.Issuer != "https://env-id.example" || got.ClientID != "env-client" || got.Format != "table" {
-		t.Errorf("unexpected precedence result: %+v", got)
+		t.Error("environment precedence did not produce the expected configuration")
 	}
 }
 
@@ -68,7 +68,7 @@ func TestLoadFileWithoutEnvironment(t *testing.T) {
 		t.Fatalf("Load() error = %v", err)
 	}
 	if got.APIURL != "https://file.example" || got.Issuer != "https://file-id.example" || got.ClientID != "file-client" || got.Format != "json" {
-		t.Errorf("unexpected file result: %+v", got)
+		t.Error("file configuration did not produce the expected values")
 	}
 }
 
@@ -79,5 +79,62 @@ func TestLoadInvalidFormat(t *testing.T) {
 	}
 	if _, err := Load(path); err == nil {
 		t.Fatal("Load() accepted unsupported format")
+	}
+}
+
+func TestOverrideExplicitValuesWinAndInvalidFormatRejected(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	content := []byte("api_url: https://file.example\nissuer: https://file-id.example\nclient_id: file-client\nformat: table\nproject_name: file-project\n")
+	if err := os.WriteFile(path, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PTM_API_URL", "https://env.example")
+	t.Setenv("PTM_ISSUER", "https://env-id.example")
+	t.Setenv("PTM_CLIENT_ID", "env-client")
+	t.Setenv("PTM_FORMAT", "table")
+	t.Setenv("PTM_PROJECT", "env-project")
+
+	base, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	overrides := Config{
+		APIURL:      "https://flag.example",
+		Issuer:      "https://flag-id.example",
+		ClientID:    "flag-client",
+		Format:      "json",
+		ProjectName: "flag-project",
+	}
+	got, err := base.Override(overrides)
+	if err != nil {
+		t.Fatalf("Override() error = %v", err)
+	}
+	if got.APIURL != overrides.APIURL || got.Issuer != overrides.Issuer || got.ClientID != overrides.ClientID || got.Format != overrides.Format || got.ProjectName != overrides.ProjectName {
+		t.Fatal("explicit override values did not win")
+	}
+
+	if _, err := base.Override(Config{Format: "xml"}); err == nil {
+		t.Fatal("Override() accepted unsupported format")
+	}
+}
+
+func TestOverrideRejectsInvalidRequiredValues(t *testing.T) {
+	base := Default()
+	for _, test := range []struct {
+		name     string
+		override Config
+	}{
+		{name: "empty API URL", override: Config{APIURL: "   "}},
+		{name: "invalid API URL", override: Config{APIURL: "not-a-url"}},
+		{name: "empty issuer", override: Config{Issuer: "\t"}},
+		{name: "invalid issuer", override: Config{Issuer: "://bad"}},
+		{name: "empty client ID", override: Config{ClientID: " "}},
+		{name: "empty project name", override: Config{ProjectName: " "}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := base.Override(test.override); err == nil {
+				t.Fatal("Override() accepted invalid required value")
+			}
+		})
 	}
 }
