@@ -33,8 +33,32 @@ jobs:
       - name: Test
         run: go test ./...
 
+      - name: Set up Python checks
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ptm-python"
+          "$RUNNER_TEMP/ptm-python/bin/python" -m pip install PyYAML==6.0.2
+          echo "$RUNNER_TEMP/ptm-python/bin" >> "$GITHUB_PATH"
+
+      - name: Check workflows
+        run: python3 scripts/check-workflows.py
+
+      - name: Test Python scripts
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+
       - name: Vet
         run: go vet ./...
+
+      - name: Check out backend
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: lgblaumeiser/ProjectTimeManager2.Go
+          ref: d71887d7d9867f8b3fc5722201237196e93fc1e0
+          path: .backend
+
+      - name: Test legacy backup restore
+        env:
+          PTM_BACKEND_DIR: .backend
+        run: scripts/test-legacy-backend-restore.sh
 
   build:
     name: ${{ matrix.name }}
@@ -52,7 +76,7 @@ jobs:
             goos: linux
             goarch: arm64
           - name: darwin/arm64
-            runner: macos-14
+            runner: macos-26
             goos: darwin
             goarch: arm64
     steps:
@@ -78,4 +102,6 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: 0
-        run: go build -trimpath -o ptm ./
+        run: |
+          go build -trimpath -o ptm ./
+          go build -trimpath -o ptm-convert ./cmd/ptm-convert

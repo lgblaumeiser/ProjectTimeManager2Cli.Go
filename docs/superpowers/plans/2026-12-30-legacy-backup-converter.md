@@ -6,7 +6,7 @@
 
 **Architecture:** Ein Konvertierungspaket liest das alte ZIP begrenzt und ohne Entpacken auf Platte, prueft alle Benutzer und transformiert validierte Datensaetze in das neue ZIP-Format. Ein separates Go-Kommando veroeffentlicht das Ergebnis sicher; ein Test im isolierten Backend-Kontext prueft den echten Restore und die Datenbeziehungen.
 
-**Tech Stack:** Go 1.23, Standardbibliothek, bestehende `internal/api`-Validierung, SQLite-Backend und dessen Restore-Service.
+**Tech Stack:** Go 1.27, Standardbibliothek, bestehende `internal/api`-Validierung, SQLite-Backend und dessen Restore-Service.
 
 **Spec:** `docs/superpowers/specs/2026-12-30-legacy-backup-converter-design.md`
 

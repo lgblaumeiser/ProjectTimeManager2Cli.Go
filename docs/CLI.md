@@ -138,6 +138,47 @@ ptm restore backup.zip --force
 
 An invalid archive or API validation failure must not remove existing resources. Keep the archive secret and validate it before transfer when it contains project data.
 
+## Legacy backup conversion
+
+Build and run the standalone converter without a login or network connection:
+
+```text
+go build -o ptm-convert ./cmd/ptm-convert
+./ptm-convert old-backup.zip new-backup.zip
+ptm restore new-backup.zip
+```
+
+The input ZIP may contain data for at most one user and must use UTF-8. User
+records are checked but accounts and credentials are not migrated. Seconds and
+fractional seconds are truncated, not rounded. Input ZIP and uncompressed JSON
+are each limited to 16 MiB. The input is left unchanged; an existing output,
+including a symbolic or hard link, is never overwritten. On Linux and macOS,
+the output and temporary file have permissions `0600`; a private temporary
+directory has permissions `0700`. Publication uses open directory handles and
+an atomic hard link, and requires filesystem support for these operations.
+Other platforms reject conversion rather than use an unsafe fallback.
+
+These protections assume that the filesystem enforces Unix permissions and
+hard-link semantics. They do not protect against privileged processes or other
+processes running as the same user. A user who can modify the output directory
+may rename directories, remove or replace the published output, or prevent
+cleanup; avoid shared writable output directories for sensitive backups.
+Directory identity is checked before and after publication, but pathnames can
+still change between checks or afterward. Network and unusual filesystems may
+provide weaker guarantees. Publication is not a durability guarantee after a
+crash or power loss.
+
+Success reports activity and booking counts and the output path. Errors go to
+stderr and include the affected archive entry when possible. A cleanup error
+is reported with the temporary directory path; temporary data may remain. An
+error after publication explicitly reports that the output was published in
+the originally opened directory and does not delete it. Exit codes are `0` for
+success, `1` for conversion or operating errors, and `2` for incorrect usage.
+Run `ptm-convert --help` for usage.
+
+**Restore replaces the signed-in user's existing activities and bookings.**
+Back up current data first; the old username need not match the signed-in user.
+
 ## Licenses
 
 ```text

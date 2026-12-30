@@ -14,6 +14,22 @@ go build -o ptm ./
 
 Run `./ptm --help` for command help.
 
+## Legacy backups
+
+Build the separate offline converter and convert a legacy single-user backup:
+
+```text
+go build -o ptm-convert ./cmd/ptm-convert
+./ptm-convert old-backup.zip new-backup.zip
+ptm restore new-backup.zip
+```
+
+The converter requires UTF-8, truncates seconds and fractional seconds, and does
+not migrate accounts or credentials. It leaves the input unchanged and never
+overwrites an existing output. Errors are reported on stderr. A restore replaces
+the signed-in user's existing activities and bookings. See the
+[CLI reference](docs/CLI.md#legacy-backup-conversion) for details.
+
 ## Quick start
 
 ```text

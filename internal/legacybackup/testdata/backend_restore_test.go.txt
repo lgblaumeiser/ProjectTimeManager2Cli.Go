@@ -1,0 +1,118 @@
+package backup_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"github.com/lgblaumeiser/ProjectTimeManager2.Go/internal/backup"
+	"github.com/lgblaumeiser/ProjectTimeManager2.Go/internal/domain"
+	"github.com/lgblaumeiser/ProjectTimeManager2.Go/internal/sqlite"
+)
+
+func TestConvertedLegacyRestore(t *testing.T) {
+	ctx := context.Background()
+	archivePath := os.Getenv("PTM_CONVERTED_BACKUP")
+	if archivePath == "" {
+		t.Fatal("PTM_CONVERTED_BACKUP is required")
+	}
+	archive, err := os.ReadFile(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "restore.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.(interface{ Close() error }).Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := store.WithinTx(ctx, func(repo domain.Repository) error {
+		for _, user := range []domain.UserID{"target", "other", "alice"} {
+			activity, err := repo.CreateActivity(ctx, user, domain.Activity{ProjectName: "Before", ActivityName: string(user), ProjectID: "old-project", ActivityID: "old-activity", Hidden: true})
+			if err != nil {
+				return err
+			}
+			end := domain.MinuteOfDay(90)
+			if _, err := repo.CreateBooking(ctx, user, domain.Booking{Day: "2020-01-02", Start: 60, End: &end, ActivityID: activity.ID, Comment: string(user)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	otherActivities, otherBookings := convertedRestoreSnapshot(t, store, "other")
+	aliceActivities, aliceBookings := convertedRestoreSnapshot(t, store, "alice")
+	if err := backup.New(store).Restore(ctx, "target", archive); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	activities, bookings := convertedRestoreSnapshot(t, store, "target")
+	if len(activities) != 2 || len(bookings) != 2 {
+		t.Fatalf("target: got %d activities and %d bookings", len(activities), len(bookings))
+	}
+	wantActivities := map[string]domain.Activity{
+		"Design":  {ProjectName: "Apollo", ActivityName: "Design", ProjectID: "P-100", ActivityID: "A-1"},
+		"Archive": {ProjectName: "Apollo", ActivityName: "Archive", ProjectID: "P-100", ActivityID: "A-2", Hidden: true},
+	}
+	activityIDs := make(map[string]int64)
+	for _, activity := range activities {
+		want, ok := wantActivities[activity.ActivityName]
+		if !ok || activity.ID <= 0 || activityIDs[activity.ActivityName] != 0 {
+			t.Fatalf("unexpected activity: %+v", activity)
+		}
+		activityIDs[activity.ActivityName] = activity.ID
+		want.ID = activity.ID
+		if activity != want {
+			t.Errorf("activity: got %+v, want %+v", activity, want)
+		}
+	}
+	end := domain.MinuteOfDay(9*60 + 15)
+	wantBookings := map[domain.Date]domain.Booking{
+		"2024-02-29": {Day: "2024-02-29", Start: 9*60 + 15, End: &end, ActivityID: activityIDs["Design"], Comment: ""},
+		"2024-03-01": {Day: "2024-03-01", Start: 14*60 + 30, ActivityID: activityIDs["Archive"], Comment: "\u00dcberpr\u00fcfung \u2013 \u6771\u4eac"},
+	}
+	for _, booking := range bookings {
+		want, ok := wantBookings[booking.Day]
+		if !ok || booking.ID <= 0 {
+			t.Fatalf("unexpected booking: %+v", booking)
+		}
+		delete(wantBookings, booking.Day)
+		want.ID = booking.ID
+		if !reflect.DeepEqual(booking, want) {
+			t.Errorf("booking: got %+v, want %+v", booking, want)
+		}
+	}
+	for _, unchanged := range []struct {
+		user       domain.UserID
+		activities []domain.Activity
+		bookings   []domain.Booking
+	}{{"other", otherActivities, otherBookings}, {"alice", aliceActivities, aliceBookings}} {
+		gotActivities, gotBookings := convertedRestoreSnapshot(t, store, unchanged.user)
+		if !reflect.DeepEqual(gotActivities, unchanged.activities) || !reflect.DeepEqual(gotBookings, unchanged.bookings) {
+			t.Errorf("restore changed user %s: %+v %+v", unchanged.user, gotActivities, gotBookings)
+		}
+	}
+}
+
+func convertedRestoreSnapshot(t *testing.T, store domain.Store, user domain.UserID) ([]domain.Activity, []domain.Booking) {
+	t.Helper()
+	ctx := context.Background()
+	var activities []domain.Activity
+	var bookings []domain.Booking
+	if err := store.Read(ctx, func(repo domain.Repository) (err error) {
+		activities, err = repo.ListActivities(ctx, user, true)
+		if err != nil {
+			return err
+		}
+		bookings, err = repo.ListAllBookings(ctx, user)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return activities, bookings
+}
